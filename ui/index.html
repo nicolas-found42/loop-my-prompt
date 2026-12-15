@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Loop My Prompt</title>
+<style>/*STYLES*/</style>
+</head>
+<body>
+<header id="bar">
+  <div class="brand">
+    <svg class="mark" width="40" height="36" viewBox="0 0 48 40" aria-hidden="true">
+      <defs><linearGradient id="ink" x2=".32" y2="1"><stop stop-color="#ff8b37"/><stop offset=".6" stop-color="#ff5c1b"/><stop offset="1" stop-color="#ed3b12"/></linearGradient></defs>
+      <g transform="translate(24 20) rotate(-20)" stroke-width="6.4" stroke="url(#ink)" fill="none">
+        <path d="M0 0 C5-6 7-10 12-10 C24-10 24 10 12 10 C3 10-3-10-12-10 C-24-10-24 10-12 10 C-7 10-5 6 0 0Z"/>
+        <path stroke="#cf320a" d="M-6.6-7.5L5.4 6.5"/>
+        <path d="M-12-10 C-3-10 3 10 12 10"/>
+      </g>
+    </svg>
+    Loop My Prompt
+  </div>
+  <div class="fill"></div>
+  <button class="control" id="model" aria-expanded="false" aria-haspopup="dialog" title="Choose an Ollama Cloud model">
+    <i data-icon="cloud"></i><span id="modelName">Loading models…</span><i data-icon="down"></i>
+  </button>
+  <button class="control" id="reasoning" aria-expanded="false" aria-haspopup="dialog" disabled>
+    <i data-icon="brain"></i><span>Reasoning</span><strong id="level">Default</strong><i data-icon="down"></i>
+  </button>
+  <span class="divider"></span>
+  <button class="subtle" id="lab"><i data-icon="lab"></i>Lab</button>
+  <button class="square" id="history" title="Session history" aria-label="Session history" aria-expanded="false" aria-haspopup="dialog"><i data-icon="history"></i></button>
+  <button class="square" id="new" title="New prompt (⌘N)" aria-label="New prompt"><i data-icon="plus"></i></button>
+</header>
+<main>
+  <section class="panel left" aria-labelledby="original">
+    <div class="line">
+      <h1 id="original"><i data-icon="edit"></i>Original prompt</h1>
+      <span class="fill"></span>
+      <button class="subtle" id="lock" hidden title="Select text to preserve it exactly"><i data-icon="lock"></i><span>Lock</span></button>
+      <button class="subtle" id="paste"><i data-icon="paste"></i>Paste</button>
+      <button class="subtle" id="clear" hidden><i data-icon="x"></i>Clear</button>
+    </div>
+    <textarea id="source" aria-labelledby="original" placeholder="Type or paste your prompt…" autofocus spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" dir="auto"></textarea>
+    <div id="examples">
+      <div class="caption">Try an example</div>
+      <div class="choices">
+        <button aria-label="Writing" data-example="writing"><i data-icon="pen"></i><strong>Writing</strong><small>Launch email</small><i data-icon="diagonal"></i></button>
+        <button aria-label="Coding" data-example="coding"><i data-icon="code"></i><strong>Coding</strong><small>Fix a CSV export</small><i data-icon="diagonal"></i></button>
+        <button aria-label="Research" data-example="research"><i data-icon="search"></i><strong>Research</strong><small>Compare options</small><i data-icon="diagonal"></i></button>
+      </div>
+    </div>
+    <div class="editorMeta"><span id="count">0 words</span><span id="lockHint" hidden>Select text to lock it</span></div>
+    <footer>
+      <div class="intelligence"><i data-icon="signal"></i><div><label for="mode">Intelligence</label>
+       <strong id="modeName" aria-hidden="true">Thorough</strong>
+       <select id="mode" aria-label="Intelligence">
+         <option value="off">Ollama only</option><option value="fast">Fast</option>
+         <option value="thorough" selected>Thorough</option><option value="deep">Deep</option>
+         <option value="maximum">Maximum</option>
+       </select></div><i data-icon="down"></i></div>
+      <button id="run" class="primary" title="Rewrite prompt (⌘ Return)" aria-keyshortcuts="Meta+Enter">
+        <i data-icon="loop"></i><span id="runLabel">Rewrite prompt</span><kbd>⌘ ↵</kbd>
+      </button>
+    </footer>
+  </section>
+  <section class="panel right" aria-labelledby="outputTitle">
+    <div class="line">
+      <h1><i data-icon="loop"></i><span id="outputTitle">Rewritten prompt</span></h1>
+      <span class="fill"></span>
+      <button class="link" id="inspect" hidden>Review</button>
+      <button class="subtle" id="copy" disabled><i data-icon="copy"></i><span>Copy</span></button>
+    </div>
+    <div id="empty">
+      <div id="art" aria-hidden="true">
+        <canvas id="ribbon" width="1260" height="840"></canvas>
+      </div>
+      <i id="retryIcon" hidden data-icon="refresh"></i>
+      <h2 id="emptyTitle">Your rewrite starts here</h2>
+      <p id="hint">Enter a prompt to get a sharper version<br>and see what changed.</p>
+      <button class="control" hidden id="retry">Try again</button>
+    </div>
+    <div id="result" hidden>
+      <div id="answer" tabindex="0" dir="auto"></div>
+      <button hidden id="summary"><i data-icon="check"></i><strong>Review</strong><span id="reviewText"></span><i data-icon="next"></i></button>
+      <details id="explanation" open>
+        <summary>What changed and why<i data-icon="down"></i></summary>
+        <ul id="reasons"></ul>
+      </details>
+    </div>
+    <footer hidden id="outputTools">
+      <span id="credit"></span>
+      <button class="control" id="reuse"><i data-icon="back"></i>Use as input</button>
+    </footer>
+  </section>
+</main>
+<div id="bottom">
+  <span id="status" role="status"><b id="dot"></b><span id="connection">Connecting to Ollama Cloud…</span></span>
+  <button class="link" id="privacy">Prompt + drafts to Jev via OpenRouter</button>
+  <button class="link" id="refreshError" hidden>Refresh</button>
+  <span class="fill"></span>
+  <span id="toast" role="status" hidden></span>
+  <span id="sessionNote"><i data-icon="lock"></i>History clears on quit</span>
+</div>
+<dialog id="picker" aria-label="Ollama Cloud models">
+  <div class="pophead"><strong>Ollama Cloud</strong><button class="square" id="refresh" title="Refresh models" aria-label="Refresh models"><i data-icon="refresh"></i></button></div>
+  <div id="filter"><i data-icon="search"></i><input id="search" type="search" spellcheck="false" aria-label="Search models" placeholder="Search models" autofocus></div>
+  <div class="list" id="models"></div>
+</dialog>
+<dialog id="reasoningPanel" aria-label="Reasoning options">
+  <div class="pophead"><strong>Reasoning</strong></div>
+  <div id="reasoningModel"></div>
+  <div class="list" id="levels"></div>
+</dialog>
+<dialog id="recent" aria-label="Session history">
+  <div class="pophead"><strong>Session history</strong><button id="forget" class="link">Clear history</button></div>
+  <div class="list" id="entries"></div>
+</dialog>
+<dialog id="sheet" aria-labelledby="sheetTitle">
+  <div class="pophead"><strong id="sheetTitle"></strong><button class="square" id="closeSheet" aria-label="Close"><i data-icon="x"></i></button></div>
+  <div id="tabs"></div><div id="content"></div><div id="actions"></div>
+</dialog>
+
+<script>/*SCRIPT*/</script>
+</body>
+</html>

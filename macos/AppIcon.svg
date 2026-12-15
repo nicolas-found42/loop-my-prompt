@@ -1,0 +1,23 @@
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+ <defs>
+  <linearGradient id="base" x1=".16" y1="0" x2=".8" y2="1">
+   <stop stop-color="#42403d"/><stop offset=".46" stop-color="#211f1e"/><stop offset="1" stop-color="#111111"/>
+  </linearGradient>
+  <linearGradient id="stroke" x1="0" y1="0" x2="0" y2="1">
+   <stop stop-color="#fff" stop-opacity=".6"/><stop offset=".6" stop-color="#fff" stop-opacity=".05"/><stop offset="1" stop-opacity=".1"/>
+  </linearGradient>
+  <linearGradient id="silk" x1=".1" x2=".5" y1=".05" y2=".9">
+    <stop stop-color="#ffcb87"/><stop offset=".27" stop-color="#ff8e37"/><stop offset=".57" stop-color="#ff5e15"/><stop offset="1" stop-color="#d53509"/>
+  </linearGradient>
+  <linearGradient id="face" x1="0" x2="1" y1="0" y2="1">
+    <stop stop-color="#ff8e37" stop-opacity="0"/><stop offset=".38" stop-color="#ffb552"/><stop offset=".62" stop-color="#ff7722"/><stop offset="1" stop-color="#e63a07" stop-opacity="0"/>
+  </linearGradient>
+  <filter id="s" x="-40%" y="-50%" width="180%" height="200%"><feDropShadow dx="0" dy="18" stdDeviation="17" flood-color="#280900" flood-opacity=".26"/></filter>
+  <path id="bg" d="M512 100C712 100 812 100 875 179C924 240 924 321 924 512S924 784 875 845C812 924 712 924 512 924S212 924 149 845C100 784 100 703 100 512S100 240 149 179C212 100 312 100 512 100Z"/>
+ </defs>
+ <use href="#bg" fill="url(#base)" stroke="url(#stroke)" stroke-width="6" filter="url(#s)"/>
+ <g transform="translate(512 512) rotate(-19)" stroke-width="112" fill="none" filter="url(#s)">
+ <path d="M0 0C75-98 110-155 187-155C379-155 379 155 187 155C45 155-45-155-187-155C-379-155-379 155-187 155C-110 155-75 98 0 0Z" stroke="url(#silk)"/>
+ <path d="M-158-151C-45-123 45 123 158 151" stroke="url(#face)"/>
+ </g>
+</svg>
