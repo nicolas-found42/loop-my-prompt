@@ -48,11 +48,11 @@ const { chromium } = require("playwright"),
     });
     const fresh = !!process.env.EXTRA;
     await msg({ kind: "intensity", mode: "off" });
-    assert.equal(await p.textContent("#modeName"), "Ollama only");
+    assert.equal(await p.textContent("#modeName"), "Model only");
     assert.match(await p.textContent("#privacy"), /Only Ollama/);
     await msg({ kind: "intensity", mode: "thorough" });
     assert.equal(await p.textContent("#modeName"), "Thorough");
-    console.log("Restored mode label follows Ollama-only and Thorough.");
+    console.log("Restored mode label follows Model only and Thorough.");
     for (const [width, height, scheme, key] of [
       [1080, 704, "light", "home"],
       [820, 500, "dark", "small"],

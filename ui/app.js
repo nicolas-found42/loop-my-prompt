@@ -148,10 +148,17 @@ const examples = {
   research:
     "Compare three ways a small team can reduce meeting time. Use published research, cite the sources and summarize the trade-offs in a table.",
 };
-let names = [],
-  model = "",
-  modelError = "",
-  refreshing = false;
+const providers = new Map([["ollama-cloud", "Ollama Cloud"]]);
+const catalogs = new Map();
+let activeProvider = "ollama-cloud",
+  catalogRevision = 0,
+  savedModel = "",
+  model = "";
+const providerName = () => providers.get(activeProvider);
+const modelName = (id) => id.split("::").at(-1);
+const modelLabel = (id) =>
+  (id.includes("::") ? providers.get(id.split("::")[0]) + " · " : "") +
+  modelName(id);
 let sequence = 0,
   running = null,
   current = null,
@@ -356,8 +363,8 @@ function reasoningMenu() {
   const value = override ?? options.default;
   const label = loadingReasoning ? "Loading…" : levelName(value);
   $("level").textContent = label;
-  $("reasoning").title = "Reasoning for " + model + " · " + label;
-  $("reasoningModel").textContent = model;
+  $("reasoning").title = "Reasoning for " + modelLabel(model) + " · " + label;
+  $("reasoningModel").textContent = modelLabel(model);
   const levels = [...options.values];
   if (levels.length && options.default == null) levels.unshift(null);
   for (const level of levels) {
@@ -407,31 +414,54 @@ $("reasoningPanel").onkeydown = (e) => {
   ].focus();
 };
 function modelCredit(rec) {
-  return rec.model + (rec.level != null ? " · " + levelName(rec.level) : "");
+  return (
+    modelLabel(rec.model) +
+    (rec.level != null ? " · " + levelName(rec.level) : "")
+  );
+}
+
+function showSelection() {
+  const catalog = catalogs.get(activeProvider);
+  $("modelName").textContent = modelName(model) || "Choose model";
+  $("modelName").title = model ? modelLabel(model) : providerName();
+  $("connection").textContent = catalog?.loading
+    ? "Connecting to " + providerName() + "…"
+    : catalog?.error
+      ? providerName() + " unavailable"
+      : providerName();
+  $("dot").className = catalog?.loading ? "" : catalog?.error ? "error" : "ok";
+  $("refreshError").hidden = !catalog?.error;
+  controls();
 }
 
 function modelList() {
+  const {
+    names = [],
+    error,
+    loading,
+  } = catalogs.get($("provider").value) || {};
+  $("refresh").disabled = !!loading;
   const q = $("search").value.toLowerCase().trim();
   const list = $("models");
   list.replaceChildren();
-  if (refreshing) {
+  if (loading) {
     list.append(item("p", "Refreshing models…"));
     return;
   }
-  if (modelError) list.append(item("p", modelError));
-  const visible = names.filter((s) => s.toLowerCase().includes(q));
-  if (!visible.length && !modelError)
-    list.append(item("p", "No matching models."));
+  if (error) list.append(item("p", error));
+  const visible = names.filter((s) => modelName(s).toLowerCase().includes(q));
+  if (!visible.length && !error) list.append(item("p", "No matching models."));
   for (const name of visible) {
-    const b = item("button", name);
+    const b = item("button", modelName(name));
     b.setAttribute("aria-pressed", String(name === model));
     if (name === model) {
       b.className = "active";
       b.append(item("span", "✓"));
     }
     b.onclick = () => {
-      model = name;
-      $("modelName").title = $("modelName").textContent = model;
+      activeProvider = $("provider").value;
+      savedModel = model = name;
+      showSelection();
       send("select", { model });
       requestReasoning();
       $("picker").close();
@@ -439,7 +469,12 @@ function modelList() {
     list.append(b);
   }
 }
+$("provider").onchange = () => {
+  $("search").value = "";
+  refresh($("provider").value);
+};
 $("model").onclick = () => {
+  $("provider").value = activeProvider;
   $("search").value = "";
   modelList();
   showPanel("picker", "model");
@@ -448,6 +483,7 @@ $("model").onclick = () => {
 };
 $("search").oninput = modelList;
 $("picker").onkeydown = (e) => {
+  if (e.target === $("provider")) return;
   const buttons = [...$("models").querySelectorAll("button")];
   const i = buttons.indexOf(document.activeElement);
   if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -459,17 +495,17 @@ $("picker").onkeydown = (e) => {
     buttons[0]?.click();
   }
 };
-function refresh() {
-  if (refreshing) return;
-  refreshing = true;
-  $("refresh").disabled = true;
-  $("refreshError").hidden = true;
-  $("connection").textContent = "Connecting to Ollama Cloud…";
-  $("dot").className = "";
+function refresh(provider) {
+  const key = provider || activeProvider;
+  if (catalogs.get(key)?.loading) return;
+  const revision = ++catalogRevision;
+  catalogs.set(key, { loading: true, revision });
+  if (key === activeProvider) showSelection();
   modelList();
-  send("models");
+  send("models", { provider, revision });
 }
-$("refresh").onclick = $("refreshError").onclick = refresh;
+$("refresh").onclick = () => refresh($("provider").value);
+$("refreshError").onclick = () => refresh(activeProvider);
 
 // Only a provisional view during streaming. Rust supplies the canonical draft.
 function preview(text) {
@@ -598,29 +634,63 @@ window.receive = (msg) => {
         reviewControls();
       }
       break;
-    case "models":
-      refreshing = false;
-      $("refresh").disabled = false;
-      modelError = msg.error || "";
-      if (msg.names) {
-        names = msg.names;
-        const preferred = model || msg.saved;
-        model = [preferred, "glm-5.3-flash", "gemma4:31b", names[0]].find((m) =>
-          names.includes(m),
-        );
-        if (preferred && preferred !== model)
-          notice("Model unavailable. Check the new selection.");
-        requestReasoning();
+    case "providers": {
+      const initial = catalogs.get(activeProvider);
+      catalogs.clear();
+      providers.clear();
+      $("provider").replaceChildren();
+      for (const { id, label } of msg.items) {
+        providers.set(id, label);
+        $("provider").add(new Option(label, id));
       }
-      $("modelName").title = $("modelName").textContent =
-        model || "Choose model";
-      $("connection").textContent = modelError
-        ? "Couldn’t load Ollama Cloud models"
-        : "Ollama Cloud";
-      $("dot").className = modelError ? "error" : "ok";
-      $("refreshError").hidden = !modelError;
+      activeProvider = $("provider").value = msg.selected;
+      catalogs.set(activeProvider, initial);
+      showSelection();
       modelList();
       break;
+    }
+    case "models": {
+      const provider = msg.provider || activeProvider;
+      if (
+        msg.revision != null &&
+        catalogs.get(provider)?.revision !== msg.revision
+      )
+        return;
+      catalogs.set(provider, { names: msg.names, error: msg.error });
+      if (provider === activeProvider) {
+        if (msg.saved) savedModel = msg.saved;
+        if (msg.names && !busy()) {
+          const preferred = model || savedModel;
+          if (provider === "ollama-cloud") {
+            model = [
+              preferred,
+              "glm-5.3-flash",
+              "gemma4:31b",
+              msg.names[0],
+            ].find((m) => msg.names.includes(m));
+          } else {
+            // Never silently replace a missing choice with a potentially paid model.
+            model = msg.names.includes(preferred) ? preferred : "";
+          }
+          if (preferred && preferred !== model)
+            notice(
+              model
+                ? "Model unavailable. Check the new selection."
+                : "Model unavailable. Choose another model.",
+            );
+          if (model) requestReasoning();
+          else {
+            loadingReasoning = false;
+            override = null;
+            options = { values: [] };
+            reasoningMenu();
+          }
+        }
+        showSelection();
+      }
+      if (provider === $("provider").value) modelList();
+      break;
+    }
     case "reasoning": {
       if (msg.model !== model || msg.revision !== revision) return;
       loadingReasoning = false;
@@ -736,7 +806,7 @@ $("sheet").oncancel = (e) => {
 };
 const usageText = (u, n) =>
   n +
-  " Ollama " +
+  " " +
   (n === 1 ? "generation" : "generations") +
   " · " +
   u.questions +
@@ -755,7 +825,7 @@ function reviewControls() {
   $("modeName").textContent = $("mode").selectedOptions[0].textContent;
   $("privacy").textContent =
     $("mode").value === "off"
-      ? "Only Ollama receives the prompt"
+      ? "Only " + providerName() + " receives the prompt"
       : "Prompt + drafts to Jev via OpenRouter";
   $("lock").hidden = !value().trim();
   $("lock").querySelector("span").textContent = locks.length
@@ -822,10 +892,11 @@ $("mode").onchange = () => {
 $("privacy").onclick = () => {
   sheet("Intelligence");
   para(
-    "Ollama Cloud receives the prompt when you rewrite. With Jev enabled, OpenRouter also receives submitted text, drafts and explanation excerpts for TypeSafe Jev 1.14. Common sensitive patterns are masked for review. Leave private data out.",
+    providerName() +
+      " receives the prompt when you rewrite. With Jev enabled, OpenRouter also receives submitted text, drafts and explanation excerpts for TypeSafe Jev 1.14. Common sensitive patterns are masked for review. Leave private data out.",
   );
   for (const [name, text] of [
-    ["Ollama only", "One rewrite and local checks. No Jev."],
+    [$("mode").options[0].textContent, "One rewrite and local checks. No Jev."],
     ["Fast", "One rewrite and up to 30 targeted questions."],
     ["Thorough", "One rewrite and up to 100 questions."],
     ["Deep", "Up to two drafts with blind comparisons."],
@@ -869,6 +940,10 @@ $("lock").onclick = () => {
   showLocks();
 };
 function edit(op, span, text) {
+  if (op === "replace" && (!model || loadingReasoning)) {
+    notice("Choose a model and wait for it to load first.");
+    return;
+  }
   if (busy() || !current?.hash || current.source !== value()) return;
   const { prompt, notes, plain, hash } = current;
   const req = {
@@ -1071,7 +1146,9 @@ function openReview(tab = "Findings") {
           ) {
             if (ids.some((i) => r.findings[i].removable))
               button(a, "Preview removal", () => edit("remove", f.target));
-            button(a, "Ask Ollama to fix", () => edit("replace", f.target));
+            button(a, "Ask " + providerName() + " to fix", () =>
+              edit("replace", f.target),
+            );
           }
         }
         button(
@@ -1226,7 +1303,7 @@ function openLab(error) {
     return;
   }
   const rules = labState.versions[key] || [];
-  title(key);
+  title(model ? modelLabel(model) + key.slice(model.length) : "Choose a model");
   para(
     Object.entries(labState.counts[key] || {})
       .map(([e, n]) => n + " " + e)
@@ -1240,13 +1317,10 @@ function openLab(error) {
   }
   title("Test a writing rule");
   para(
-    "Ollama uses these counts and your active rule to propose a change. Jev compares both versions on two fixed examples, then on two held-out examples if both pass.",
+    providerName() +
+      " uses these counts and your active rule to propose a change. Jev compares both versions on two fixed examples, then on two held-out examples if both pass.",
   );
-  add(
-    actions,
-    "small",
-    "Up to 9 Ollama generations plus Jev charges via OpenRouter.",
-  );
+  add(actions, "small", "Up to 9 generations plus Jev charges via OpenRouter.");
   if (trial?.key === key) {
     quote(
       content,

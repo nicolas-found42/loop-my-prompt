@@ -1277,3 +1277,24 @@ dialog[open] {
     color: #65d2ba;
   }
 }
+
+#picker {
+  width: 345px;
+}
+#picker .pophead {
+  gap: 10px;
+}
+#picker label {
+  font-size: 12px;
+  color: var(--sub);
+}
+#provider {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  border-radius: 6px;
+  padding: 4px;
+}
+#provider:hover {
+  background: var(--tint);
+}

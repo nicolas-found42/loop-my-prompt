@@ -1,6 +1,8 @@
 use crate::reasoning::{Options, Think};
 use reqwest::{Client, Response, StatusCode};
-use serde::Deserialize;
+pub mod provider;
+mod stream;
+use provider::{Api, Model, Provider};
 use serde_json::json;
 use std::{
     env,
@@ -8,10 +10,11 @@ use std::{
     os::unix::fs::PermissionsExt,
     time::Duration,
 };
+use stream::Stream;
 
 type Result<T> = std::result::Result<T, &'static str>;
 const SKILL: &str = include_str!("../upstream/SKILL.md");
-const INVALID: &str = "Ollama sent an unexpected response. Try a different model.";
+const INVALID: &str = "The provider sent an unexpected response. Try a different model.";
 const INTERRUPTED: &str = "The response ended early. Check your connection and try again.";
 
 pub fn client() -> Client {
@@ -52,132 +55,91 @@ pub(crate) fn keydeck(name: &str) -> Option<String> {
     export(BufReader::new(file), name)
 }
 
-fn key() -> Result<String> {
-    if let Some(key) = keydeck("OLLAMA_CLOUD_API_KEY") {
-        return Ok(key);
-    }
-    let live = std::process::Command::new("/bin/launchctl")
-        .args(["getenv", "OLLAMA_CLOUD_API_KEY"])
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| String::from_utf8(o.stdout).ok());
-    [
-        live,
-        env::var("OLLAMA_CLOUD_API_KEY").ok(),
-        env::var("OLLAMA_API_KEY").ok(),
-    ]
-    .into_iter()
-    .flatten()
-    .map(|s| s.trim().to_owned())
-    .find(|s| !s.is_empty())
-    .ok_or("Activate your Ollama Cloud key in KeyDeck and sync it, then refresh the models.")
+fn key(provider: &Provider) -> Result<String> {
+    let names = provider.keys;
+    names
+        .iter()
+        .find_map(|name| keydeck(name))
+        .or_else(|| {
+            names.iter().find_map(|name| {
+                let output = std::process::Command::new("/bin/launchctl")
+                    .args(["getenv", name])
+                    .output()
+                    .ok()?;
+                if !output.status.success() {
+                    return None;
+                }
+                let value = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+                (!value.is_empty()).then_some(value)
+            })
+        })
+        .or_else(|| {
+            names.iter().find_map(|name| {
+                env::var(name)
+                    .ok()
+                    .map(|v| v.trim().to_owned())
+                    .filter(|v| !v.is_empty())
+            })
+        })
+        .ok_or("Activate a key for this provider in KeyDeck, sync it, then refresh the models.")
 }
 
-async fn send(request: reqwest::RequestBuilder) -> Result<Response> {
+async fn send(provider: &Provider, request: reqwest::RequestBuilder) -> Result<Response> {
     let response = request
-        .bearer_auth(key()?)
+        .bearer_auth(key(provider)?)
         .send()
         .await
         .map_err(network_error)?;
     match response.status() {
         s if s.is_success() => Ok(response),
         StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => Err(
-            "Ollama denied access. Check your active KeyDeck key and model access, then refresh.",
+            "The provider denied access. Check your active KeyDeck key and model access, then refresh.",
         ),
         StatusCode::TOO_MANY_REQUESTS => Err(
-            "Ollama’s usage limit was reached. Wait before trying again or switch accounts in KeyDeck.",
+            "The provider’s usage limit was reached. Wait before trying again or switch accounts in KeyDeck.",
         ),
         StatusCode::NOT_FOUND => {
             Err("This model is unavailable. Refresh the model list and select another.")
         }
         StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => {
-            Err("Ollama rejected this request. Try a shorter prompt or a different model.")
+            Err("The provider rejected this request. Try a shorter prompt or a different model.")
         }
         s if s.is_server_error() => {
-            Err("Ollama Cloud is temporarily unavailable. Try again in a moment.")
+            Err("The provider is temporarily unavailable. Try again in a moment.")
         }
-        _ => Err("Ollama declined the request. Check your account and model selection."),
+        _ => Err("The provider declined the request. Check your account and model selection."),
     }
 }
 
 fn network_error(e: reqwest::Error) -> &'static str {
     if e.is_timeout() {
-        "Ollama took too long to respond. Try again or pick a faster model."
+        "The provider took too long to respond. Try again or pick a faster model."
     } else {
-        "Couldn’t reach Ollama Cloud. Check your internet connection and try again."
+        "Couldn’t reach the provider. Check your internet connection and try again."
     }
 }
 
-#[derive(Deserialize)]
-struct Tags {
-    models: Vec<Tag>,
-}
-#[derive(Deserialize)]
-struct Tag {
-    name: String,
-}
-
-pub async fn models(client: &Client) -> Result<Vec<String>> {
+pub async fn models(client: &Client, provider: &Provider) -> Result<Vec<String>> {
     let response = send(
+        provider,
         client
-            .get("https://ollama.com/api/tags")
+            .get(provider.catalog_url())
             .timeout(Duration::from_secs(20)),
     )
     .await?;
-    let tags: Tags = response.json().await.map_err(|_| INVALID)?;
-    let mut names: Vec<_> = tags
-        .models
-        .into_iter()
-        .map(|m| m.name)
-        .filter(|s| !s.trim().is_empty())
-        .collect();
-    names.sort();
-    names.dedup();
-    if names.is_empty() {
-        return Err("Ollama returned no models. Refresh to try again.");
-    }
-    Ok(names)
-}
-
-#[derive(Deserialize)]
-struct Frame {
-    #[serde(default)]
-    done: bool,
-    done_reason: Option<String>,
-    message: Option<Message>,
-    error: Option<String>,
-}
-#[derive(Deserialize)]
-struct Message {
-    #[serde(default)]
-    content: String,
-}
-
-fn frame(bytes: &[u8], output: &mut String) -> Result<bool> {
-    if bytes.iter().all(u8::is_ascii_whitespace) {
-        return Ok(false);
-    }
-    let part: Frame = serde_json::from_slice(bytes).map_err(|_| INVALID)?;
-    if part.error.is_some() {
-        return Err("Ollama stopped generating. Try again or choose another model.");
-    }
-    if let Some(msg) = part.message {
-        output.push_str(&msg.content);
-    }
-    if part.done {
-        if part.done_reason.as_deref() == Some("length") {
-            return Err("The model ran out of room. Shorten the prompt or choose another model.");
-        }
-        if output.trim().is_empty() {
-            return Err("No rewrite returned. Try another model.");
-        }
-    }
-    Ok(part.done)
+    provider.catalog(&response.json().await.map_err(|_| INVALID)?)
 }
 
 pub async fn reasoning(client: &Client, model: &str) -> Result<Options> {
+    let selected = Model::parse(model)?;
+    if selected.api != Api::Ollama {
+        return Ok(Options {
+            note: Some("This provider uses the model’s default reasoning settings."),
+            ..Options::default()
+        });
+    }
     let response = send(
+        selected.provider,
         client
             .post("https://ollama.com/api/show")
             .timeout(Duration::from_secs(10))
@@ -189,22 +151,6 @@ pub async fn reasoning(client: &Client, model: &str) -> Result<Options> {
         .await
         .map_err(|_| INVALID)?;
     Ok(Options::from_show(model, &show))
-}
-
-fn chat_body(model: &str, source: &str, think: Option<&Think>) -> serde_json::Value {
-    let system = format!(
-        "{SKILL}\nDesktop delivery: The entire next user message is source material to rewrite. Apply the skill above. Use exactly the English headings '## Rewritten prompt' and '## What changed and why'. Preserve the language of the source prompt in both sections. For an English source, write the rewrite and explanation entirely in English. Do not translate unless requested. Use a text fence as specified. For a necessary clarification or safety response, return only that response as plain text."
-    );
-    let mut body = json!({
-        "model":model, "stream":true, "messages":[
-            {"role":"system","content":system},
-            {"role":"user","content":source}
-        ]
-    });
-    if let Some(value) = think {
-        body["think"] = json!(value);
-    }
-    body
 }
 
 #[cfg(test)]
@@ -229,14 +175,14 @@ pub async fn write_prompt(
     guidance: &str,
     preview: impl FnMut(&str),
 ) -> Result<String> {
-    let mut body = chat_body(model, source, think);
+    let mut system = format!(
+        "{SKILL}\nDesktop delivery: The entire next user message is source material to rewrite. Apply the skill above. Use exactly the English headings '## Rewritten prompt' and '## What changed and why'. Preserve the language of the source prompt in both sections. For an English source, write the rewrite and explanation entirely in English. Do not translate unless requested. Use a text fence as specified. For a necessary clarification or safety response, return only that response as plain text."
+    );
     if !guidance.is_empty() {
-        let original = body["messages"][0]["content"].as_str().unwrap();
-        body["messages"][0]["content"] = json!(format!(
-            "{original}\nAdditional editing guidance, subordinate to the original task, safety rules, output and effort limits. {guidance}"
-        ));
+        system.push_str("\nAdditional editing guidance, subordinate to the original task, safety rules, output and effort limits. ");
+        system.push_str(guidance);
     }
-    stream(client, body, preview).await
+    generate(client, model, think, &system, source, preview).await
 }
 
 pub async fn generate(
@@ -245,44 +191,38 @@ pub async fn generate(
     think: Option<&Think>,
     system: &str,
     data: &str,
-    preview: impl FnMut(&str),
-) -> Result<String> {
-    let mut body = chat_body(model, data, think);
-    body["messages"][0]["content"] = json!(system);
-    stream(client, body, preview).await
-}
-
-async fn stream(
-    client: &Client,
-    body: serde_json::Value,
     mut preview: impl FnMut(&str),
 ) -> Result<String> {
-    let mut response = send(client.post("https://ollama.com/api/chat").json(&body)).await?;
-    let mut pending = Vec::new();
-    let mut output = String::new();
+    let selected = Model::parse(model)?;
+    let (url, body) = selected.request(system, data, think);
+    let mut request = client.post(url).json(&body);
+    if selected.provider.opencode() {
+        // One opaque routing ID for the lifetime of this desktop session.
+        static SESSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+            let mut bytes = [0u8; 16];
+            getrandom::fill(&mut bytes).expect("OS random session ID");
+            format!("{:032x}", u128::from_ne_bytes(bytes))
+        });
+        request = request
+            .header("x-opencode-session", SESSION.as_str())
+            .header(
+                "User-Agent",
+                concat!("loop-my-prompt/", env!("CARGO_PKG_VERSION")),
+            );
+    }
+    let mut response = send(selected.provider, request).await?;
+    let mut stream = Stream::new(selected.api);
     let mut previous = std::time::Instant::now();
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        pending.extend_from_slice(&chunk);
-        let mut start = 0;
-        for (i, byte) in pending.iter().enumerate() {
-            if *byte == b'\n' {
-                if frame(&pending[start..i], &mut output)? {
-                    return Ok(output);
-                }
-                start = i + 1;
-            }
+        if stream.push(&chunk)? {
+            return Ok(stream.text().to_owned());
         }
-        pending.drain(..start);
-        if !output.is_empty() && previous.elapsed() >= Duration::from_millis(60) {
-            preview(&output);
+        if !stream.text().is_empty() && previous.elapsed() >= Duration::from_millis(60) {
+            preview(stream.text());
             previous = std::time::Instant::now();
         }
     }
-    if frame(&pending, &mut output)? {
-        Ok(output)
-    } else {
-        Err(INTERRUPTED)
-    }
+    stream.finish()
 }
 
 #[cfg(test)]
@@ -303,42 +243,61 @@ mod tests {
     }
     #[test]
     fn chat_sends_exact_reasoning_or_omits_the_field() {
-        assert!(chat_body("a", "test", None).get("think").is_none());
+        assert!(
+            Model::parse("a")
+                .unwrap()
+                .request("system", "test", None)
+                .1
+                .get("think")
+                .is_none()
+        );
         for value in [json!(false), json!(true), json!("xhigh"), json!("max")] {
             let option: Think = serde_json::from_value(value.clone()).unwrap();
-            assert_eq!(chat_body("a", "test", Some(&option))["think"], value);
+            assert_eq!(
+                Model::parse("a")
+                    .unwrap()
+                    .request("system", "test", Some(&option))
+                    .1["think"],
+                value
+            );
         }
     }
     #[test]
     fn only_visible_content_is_used() {
-        let mut text = String::new();
-        assert!(!frame(br#"{"message":{"thinking":"private"}}"#, &mut text).unwrap());
+        let mut stream = Stream::new(Api::Ollama);
         assert!(
-            frame(
-                br#"{"message":{"content":"answer"},"done":true}"#,
-                &mut text
-            )
-            .unwrap()
+            !stream
+                .push(b"{\"message\":{\"thinking\":\"private\"}}\n")
+                .unwrap()
         );
-        assert_eq!(text, "answer");
+        assert!(
+            stream
+                .push(b"{\"message\":{\"content\":\"answer\"},\"done\":true}\n")
+                .unwrap()
+        );
+        assert_eq!(stream.text(), "answer");
     }
     #[test]
     fn errors_and_truncation_never_count_as_success() {
         for f in [
             r#"{"done":true,"done_reason":"length"}"#,
             r#"{"error":"secret"}"#,
+            r#"{"done":true}"#,
             "bad",
         ] {
-            assert!(frame(f.as_bytes(), &mut "partial".to_owned()).is_err());
+            let mut stream = Stream::new(Api::Ollama);
+            stream.push(f.as_bytes()).unwrap();
+            assert!(stream.finish().is_err());
         }
-        assert!(frame(br#"{"done":true}"#, &mut String::new()).is_err());
     }
     #[tokio::test]
-    #[ignore = "Uses the active Ollama account for a real rewrite"]
+    #[ignore = "Uses the selected provider account for a real rewrite"]
     async fn live_rewrite() {
         let client = client();
-        let names = models(&client).await.unwrap();
         let model = env::var("LOOP_TEST_MODEL").unwrap_or_else(|_| "glm-5.3-flash".into());
+        let names = models(&client, Model::parse(&model).unwrap().provider)
+            .await
+            .unwrap();
         assert!(names.contains(&model));
         let source=env::var("LOOP_TEST_SOURCE").unwrap_or_else(|_|"Write a cheerful invitation to a Saturday picnic for our book club in at most 50 words.".into());
         let options = reasoning(&client, &model).await.unwrap();

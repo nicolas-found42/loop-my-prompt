@@ -26,7 +26,10 @@ use wry::{NewWindowResponse, WebViewBuilder};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Request {
-    Models,
+    Models {
+        provider: Option<String>,
+        revision: u64,
+    },
     Intensity {
         mode: review::Mode,
     },
@@ -324,22 +327,44 @@ impl Backend {
                     );
                 }
             }
-            Request::Models => {
-                let mode = if cfg!(feature = "smoke")
-                    && std::env::var("LOOP_SMOKE").as_deref() == Ok("1")
-                {
-                    review::Mode::Thorough
+            Request::Models { provider, revision } => {
+                use cloud::provider::{Model, PROVIDERS, lookup};
+                let smoke =
+                    cfg!(feature = "smoke") && std::env::var("LOOP_SMOKE").as_deref() == Ok("1");
+                let mut saved = None;
+                let selected = if let Some(id) = provider {
+                    let Ok(provider) = lookup(&id) else {
+                        reply(
+                            json!({"kind":"models","revision":revision,"error":"Unknown provider."}),
+                        );
+                        return;
+                    };
+                    provider
                 } else {
-                    saved_mode()
+                    let mode = if smoke {
+                        review::Mode::Thorough
+                    } else {
+                        saved_mode()
+                    };
+                    emit(json!({"kind":"intensity","mode":mode}));
+                    emit(json!({"kind":"lab","state":lab}));
+                    if !smoke {
+                        saved = settings().and_then(|p| fs::read_to_string(p).ok());
+                    }
+                    let provider = saved
+                        .as_deref()
+                        .and_then(|m| Model::parse(m).ok())
+                        .map_or(&PROVIDERS[0], |m| m.provider);
+                    emit(json!({"kind":"providers","items":PROVIDERS,"selected":provider.id}));
+                    provider
                 };
-                emit(json!({"kind":"intensity","mode":mode}));
-                emit(json!({"kind":"lab","state":lab}));
                 runtime.spawn(async move {
-                    let saved = settings().and_then(|p| fs::read_to_string(p).ok());
-                    reply(match cloud::models(&client).await {
-                        Ok(names) => json!({"kind":"models","names":names,"saved":saved}),
-                        Err(error) => json!({"kind":"models","error":error}),
-                    });
+                    let mut message = json!({"kind":"models","provider":selected.id,"revision":revision,"saved":saved});
+                    match cloud::models(&client, selected).await {
+                        Ok(names) => message["names"] = json!(names),
+                        Err(error) => message["error"] = json!(error),
+                    }
+                    reply(message);
                 });
             }
             Request::Select { model } => {

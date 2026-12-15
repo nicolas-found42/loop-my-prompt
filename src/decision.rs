@@ -181,7 +181,7 @@ impl Jev {
             .timeout(Duration::from_secs(18))
             .send()
             .await
-            .map_err(|_| "Couldn’t connect to Jev. Your Ollama draft is still available.")?;
+            .map_err(|_| "Couldn’t connect to Jev. Your draft is still available.")?;
         match res.status().as_u16() {
             200 => validate(res.json().await.map_err(|_| INVALID)?, q),
             401 | 403 => Err("OpenRouter denied Jev access. Check the active key in KeyDeck."),
