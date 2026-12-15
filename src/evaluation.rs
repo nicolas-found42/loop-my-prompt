@@ -6,7 +6,7 @@ use crate::{
     pipeline::{Edit, Input, Op},
     review::{self, Mode, ReviewInput},
 };
-const MODEL: &str = "glm-5.3-flash";
+use cloud::WRITER as MODEL;
 
 #[tokio::test]
 #[ignore = "Live Jev synthetic diagnostic. Reports misses without calibrating on these fixtures."]
@@ -112,7 +112,7 @@ async fn oversized_state_is_visible_and_local_checks_survive() {
 }
 
 #[tokio::test]
-#[ignore = "Live Ollama and Jev on fixed arithmetic and formatting fixtures only"]
+#[ignore = "Live DeepSeek and Jev on fixed arithmetic and formatting fixtures only"]
 async fn live_downstream() {
     let client = cloud::client();
     let system = "Complete the synthetic formatting task in the next message. Output only the requested result. No explanation.";
@@ -129,6 +129,7 @@ async fn live_downstream() {
     for (source, expected) in cases {
         let base = Input {
             model: MODEL.into(),
+            think: Some(cloud::effort()),
             source: source.into(),
             mode: Mode::Deep,
             ..Default::default()
@@ -145,6 +146,7 @@ async fn live_downstream() {
         let span = contract::spans(&altered.prompt).pop();
         let patch = Input {
             model: MODEL.into(),
+            think: Some(cloud::effort()),
             source: source.into(),
             mode: Mode::Maximum,
             edit: Some(Edit {
@@ -191,9 +193,10 @@ async fn live_downstream() {
             prompts.push(("repaired", &o.candidates[1].draft.prompt));
         }
         for (version, text) in prompts {
-            let response = cloud::generate(&client, MODEL, None, system, text, |_| {})
-                .await
-                .unwrap();
+            let response =
+                cloud::generate(&client, MODEL, Some(&cloud::effort()), system, text, |_| {})
+                    .await
+                    .unwrap();
             println!(
                 "{version} passed={} length={}",
                 serde_json::from_str::<serde_json::Value>(&response).ok() == Some(expected.clone()),
@@ -204,7 +207,7 @@ async fn live_downstream() {
 }
 
 #[tokio::test]
-#[ignore = "Live Jev review and Ollama downstream validation of deterministic fixtures"]
+#[ignore = "Live Jev review and DeepSeek downstream validation of deterministic fixtures"]
 async fn live_json_repairs() {
     let client = cloud::client();
     let cases = [
@@ -225,6 +228,7 @@ async fn live_json_repairs() {
         };
         let i = Input {
             model: MODEL.into(),
+            think: Some(cloud::effort()),
             source: source.into(),
             mode: Mode::Thorough,
             edit: Some(Edit {
@@ -250,7 +254,7 @@ async fn live_json_repairs() {
         let answer = cloud::generate(
             &client,
             MODEL,
-            None,
+            Some(&cloud::effort()),
             "Complete the synthetic formatting task. Follow all instructions.",
             &out.candidates[1].draft.prompt,
             |_| {},
@@ -264,3 +268,5 @@ async fn live_json_repairs() {
         );
     }
 }
+
+mod magpie;

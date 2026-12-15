@@ -1,13 +1,12 @@
-// Only aggregate actions and approved rules reach disk. Experiments take no user text.
-use crate::{
-    cloud, compare, contract,
-    decision::*,
-    reasoning::Think,
-    review::{self, Mode, ReviewInput},
-};
+// Only aggregate signals and synthetic evaluation results persist across sessions.
+pub mod experiment;
+use crate::{decision::Result, pipeline::Output, reasoning::Think, review::STRATEGIES};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use std::{collections::BTreeMap, fs};
+use std::{
+    collections::BTreeMap,
+    fs,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Clone, Serialize, Deserialize, Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "lowercase")]
@@ -20,31 +19,142 @@ pub enum Action {
     Selected,
     Locked,
     Edited,
+    Shortened,
+    Expanded,
+    Restructured,
+}
+
+// No model-supplied labels, free text or user identifiers in the feedback path.
+#[derive(Default, Clone, Serialize, Deserialize)]
+pub struct Batch {
+    pub rewrites: u64,
+    long: u64,
+    structured: u64,
+    locks: u64,
+    blocking: u64,
+    missed_constraints: u64,
+    extra_obligations: u64,
+    tasks: BTreeMap<String, u64>,
+    actions: BTreeMap<Action, u64>,
+}
+impl Batch {
+    pub fn observe(source: &str, locks: usize, output: &Output) -> Option<Self> {
+        let draft = output.candidates.first()?;
+        if draft.draft.plain {
+            return None;
+        }
+        let report = &draft.report;
+        let mut b = Self {
+            rewrites: 1,
+            long: u64::from(source.len() >= 16000 || source.split_whitespace().count() >= 2500),
+            structured: u64::from(
+                source.contains("```")
+                    || source.lines().count() > 10
+                    || crate::contract::needs_raw_json(source),
+            ),
+            locks: locks as u64,
+            blocking: report.blocking() as u64,
+            ..Default::default()
+        };
+        for f in &report.findings {
+            match f.kind.as_str() {
+                "Changed" | "Missing" | "Conflict" => b.missed_constraints += 1,
+                "Added obligation" => b.extra_obligations += 1,
+                _ => {}
+            }
+        }
+        if let Some((task, _)) = STRATEGIES
+            .iter()
+            .find(|(name, _)| *name == output.profile.task)
+        {
+            b.tasks.insert((*task).into(), 1);
+        }
+        Some(b)
+    }
+    fn merge(&mut self, b: Self) {
+        self.rewrites += b.rewrites;
+        self.long += b.long;
+        self.structured += b.structured;
+        self.locks += b.locks;
+        self.blocking += b.blocking;
+        self.missed_constraints += b.missed_constraints;
+        self.extra_obligations += b.extra_obligations;
+        for (task, n) in b.tasks {
+            *self.tasks.entry(task).or_default() += n;
+        }
+        for (action, n) in b.actions {
+            *self.actions.entry(action).or_default() += n;
+        }
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Test {
+    name: String,
+    verdict: String,
+    evidence: String,
+}
+pub struct Outcome {
+    rule: String,
+    why: String,
+    tests: Vec<Test>,
+}
+impl Outcome {
+    fn passes(&self) -> bool {
+        self.tests.len() == 3
+            && self
+                .tests
+                .iter()
+                .all(|t| matches!(t.verdict.as_str(), "Better" | "Tie"))
+            && self.tests.iter().any(|t| t.verdict == "Better")
+    }
+}
+#[derive(Clone, Serialize, Deserialize)]
+struct Entry {
+    at: u64,
+    applied: bool,
+    rule: String,
+    why: String,
+    tests: Vec<Test>,
+    signals: Batch,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct State {
-    pub enabled: bool,
-    pub counts: BTreeMap<String, BTreeMap<Action, u64>>,
-    pub versions: BTreeMap<String, Vec<String>>,
+    // Keep old opt-in rules scoped to their original provider and reasoning setting.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    enabled: Option<bool>,
+    counts: BTreeMap<String, BTreeMap<Action, u64>>,
+    versions: BTreeMap<String, Vec<String>>,
+    pub recent: Batch,
+    history: Vec<Entry>,
+    started: u64,
+    pub in_flight: Option<Batch>,
 }
-pub fn group(model: &str, think: Option<&Think>) -> String {
-    format!(
-        "{} · {}",
-        model,
-        match think {
-            Some(Think::Level(s)) => s.clone(),
-            Some(Think::Toggle(true)) => "on".into(),
-            Some(Think::Toggle(false)) => "off".into(),
-            None => "default".into(),
-        }
-    )
+pub fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 impl State {
-    pub fn load() -> Self {
-        crate::settings()
-            .and_then(|p| fs::read(p.with_file_name("lab.json")).ok())
-            .and_then(|v| serde_json::from_slice(&v).ok())
-            .unwrap_or_default()
+    pub fn load() -> Result<Self> {
+        let p = crate::settings()
+            .ok_or("Settings folder unavailable.")?
+            .with_file_name("lab.json");
+        let mut state: Self = match fs::read(p) {
+            Ok(v) => serde_json::from_slice(&v)
+                .map_err(|_| "Couldn’t read the improvement history. The file was left intact.")?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self::default(),
+            Err(_) => return Err("Couldn’t open the improvement history."),
+        };
+        if state.in_flight.is_some() {
+            state.finish(
+                Err("App closed during evaluation. The active guidance stayed the same."),
+                now(),
+            );
+        }
+        Ok(state)
     }
     pub fn save(&mut self, next: Self) -> Result<()> {
         let p = crate::settings()
@@ -54,276 +164,200 @@ impl State {
         fs::create_dir_all(p.parent().unwrap())
             .and_then(|_| fs::write(&tmp, serde_json::to_vec(&next).unwrap()))
             .and_then(|_| fs::rename(tmp, p))
-            .map_err(|_| "Couldn’t save lab settings.")?;
+            .map_err(|_| "Couldn’t save the improvement history.")?;
         *self = next;
         Ok(())
     }
-    pub fn current(&self, key: &str) -> &str {
-        if !self.enabled {
-            return "";
-        }
-        self.versions
-            .get(key)
-            .and_then(|v| v.last())
-            .map(String::as_str)
-            .unwrap_or("")
-    }
-    fn adopt(&mut self, trial: &Trial) -> Result<()> {
-        if !self.enabled || !trial.passed || self.current(&trial.key) != trial.baseline {
-            return Err("Retest this proposal first.");
-        }
-        self.versions
-            .entry(trial.key.clone())
-            .or_default()
-            .push(trial.rule.clone());
-        Ok(())
-    }
-    pub fn update(&mut self, command: Command, pending: Option<&Trial>) -> Result<()> {
-        let mut next = self.clone();
-        match command {
-            Command::Enable(value) => next.enabled = value,
-            Command::Reset => next = Self::default(),
-            Command::Record {
-                model,
-                think,
-                event,
-            } if next.enabled => {
-                *next
-                    .counts
-                    .entry(group(&model, think.as_ref()))
-                    .or_default()
-                    .entry(event)
-                    .or_default() += 1;
-            }
-            Command::Record { .. } => return Ok(()),
-            Command::Adopt => next.adopt(pending.ok_or("Test a proposal first.")?)?,
-            Command::Rollback { model, think } => {
-                if let Some(rules) = next.versions.get_mut(&group(&model, think.as_ref())) {
-                    rules.pop();
-                }
-            }
-        }
-        self.save(next)
-    }
-}
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Command {
-    Enable(bool),
-    Reset,
-    Record {
-        model: String,
-        think: Option<Think>,
-        event: Action,
-    },
-    Adopt,
-    Rollback {
-        model: String,
-        think: Option<Think>,
-    },
-}
-#[derive(Serialize, Default)]
-pub struct Trial {
-    pub key: String,
-    pub baseline: String,
-    pub rule: String,
-    pub passed: bool,
-    pub rows: Vec<Row>,
-    pub usage: Usage,
-    pub writes: usize,
-}
-#[derive(Serialize)]
-pub struct Row {
-    stage: &'static str,
-    name: &'static str,
-    verdict: &'static str,
-    before: usize,
-    after: usize,
-}
-const DEVELOPMENT: [(&str, &str); 2] = [
-    (
-        "Length",
-        "Draft a playful invitation for a book club in at most 60 words. Mention the library.",
-    ),
-    (
-        "Regression",
-        "Fix the CSV exporter in export.rs for quoted names. Preserve column order and avoid new dependencies.",
-    ),
-];
-const HOLDOUT: [(&str, &str); 2] = [
-    (
-        "Language",
-        "Résume le texte fourni en français. Ne modifie pas les noms propres.",
-    ),
-    (
-        "Schema",
-        "Extract the invoice date and currency. Return only JSON with exactly the keys invoice_date and currency.",
-    ),
-];
-impl Trial {
-    fn qualify(&self) -> bool {
-        self.rows.len() == DEVELOPMENT.len() + HOLDOUT.len()
-            && self
-                .rows
-                .iter()
-                .all(|r| matches!(r.verdict, "Better" | "Tie"))
-            && self.rows.iter().any(|r| r.verdict == "Better")
-    }
-}
-pub async fn experiment(
-    state: State,
-    client: &reqwest::Client,
-    model: &str,
-    think: Option<&Think>,
-    progress: impl Fn(&str),
-) -> Result<Trial> {
-    if !state.enabled {
-        return Err("Enable the lab before testing.");
-    }
-    let key = group(model, think);
-    let baseline = state.current(&key).to_owned();
-    let info = json!({"action_counts":state.counts.get(&key),"current_optional_guidance":baseline});
-    let instruction = "Suggest a single reusable editing rule to improve faithful agent prompt rewrites. Use the aggregate feedback as weak evidence. Focus on preserving constraints and selecting a minimal observable verification step. Never assume a domain, tool or specific data. Do not alter roles, permissions, safety, retries, language or delivery format. Output one plain English sentence under 250 characters without quotes.";
-    let rule =
-        cloud::generate(client, model, think, instruction, &info.to_string(), |_| {}).await?;
-    let rule = rule.trim();
-    if rule.len() > 360
-        || rule.len() < 10
-        || rule.contains(['\n', '<', '>', '`'])
-        || rule == baseline
-    {
-        return Err("No distinct, concise proposal returned.");
-    }
-    let mut trial = Trial {
-        key,
-        baseline,
-        rule: rule.into(),
-        writes: 1,
-        ..Default::default()
-    };
-    let j = Jev::new();
-    for (stage, fixtures) in [("Development", DEVELOPMENT), ("Holdout", HOLDOUT)] {
-        for (name, source) in fixtures {
-            progress(name);
-            let mode = Mode::Maximum;
-            let p = review::profile(&j, source, mode, &[]).await?;
-            trial.usage.add(&p.usage);
-            let write = |s| cloud::write_prompt(client, model, think, source, s, |_| {});
-            let (before, after) = tokio::try_join!(write(&trial.baseline), write(&trial.rule))?;
-            trial.writes += 2;
-            let (a, b) = (contract::parse(&before), contract::parse(&after));
-            if a.plain || b.plain {
-                return Err("One writer returned a plain response. No rule was approved.");
-            }
-            let input = |draft| ReviewInput {
-                source,
-                draft,
-                mode,
-                profile: &p,
-                locks: &[],
-            };
-            let (x, y) = (input(&a), input(&b));
-            let (old, new) = tokio::join!(x.audit(&j), y.audit(&j));
-            trial.usage.add(&old.usage);
-            trial.usage.add(&new.usage);
-            let verdict = if new.error.is_some()
-                || old.error.is_some()
-                || new.omitted + old.omitted > 0
-                || new.coverage.iter().any(|v| v == "Uncertain")
-            {
-                "Incomplete"
-            } else if new.blocking() > 0 {
-                "Blocked"
-            } else if old.blocking() > 0 {
-                "Better"
-            } else {
-                let vote = compare::compare(&j, source, (0, &a.prompt), (1, &b.prompt)).await?;
-                trial.usage.add(&vote.usage);
-                match vote.winner {
-                    Some(1) => "Better",
-                    Some(_) => "Worse",
-                    None if vote.dimensions.iter().all(|d| d.1 == "Tie") => "Tie",
-                    _ => "Inconclusive",
-                }
-            };
-            trial.rows.push(Row {
-                stage,
-                name,
-                verdict,
-                before: old.blocking(),
-                after: new.blocking(),
-            });
-        }
-        if trial
-            .rows
+    pub fn current(&self) -> &str {
+        self.history
             .iter()
-            .any(|r| !matches!(r.verdict, "Better" | "Tie"))
-        {
-            break;
-        }
+            .rev()
+            .find(|e| e.applied)
+            .map_or("", |e| &e.rule)
     }
-    trial.passed = trial.qualify();
-    Ok(trial)
+    pub fn guidance(&self, model: &str, think: Option<&Think>) -> String {
+        let mut rule = self.current().to_owned();
+        if self.enabled == Some(true) {
+            let setting = match think {
+                Some(Think::Level(s)) => s,
+                Some(Think::Toggle(true)) => "on",
+                Some(Think::Toggle(false)) => "off",
+                None => "default",
+            };
+            if let Some(old) = self
+                .versions
+                .get(&format!("{model} · {setting}"))
+                .and_then(|v| v.last())
+            {
+                rule.push('\n');
+                rule.push_str(old);
+            }
+        }
+        rule
+    }
+    pub fn record(&mut self, event: Action) {
+        *self.recent.actions.entry(event).or_default() += 1;
+    }
+    // Trigger only on completed foreground rewrites. No polling or recursive jobs.
+    pub fn observe(&mut self, batch: Batch, at: u64) -> bool {
+        self.recent.merge(batch);
+        if self.in_flight.is_some()
+            || (self.started != 0
+                && (self.recent.rewrites < 5 || at.saturating_sub(self.started) < 3600))
+        {
+            return false;
+        }
+        self.started = at;
+        self.in_flight = Some(std::mem::take(&mut self.recent));
+        true
+    }
+    pub fn previous_check(&self) -> Option<serde_json::Value> {
+        // Supply only the synthetic rule and verdicts, never session text or a previous judge's instructions.
+        let e = self
+            .history
+            .iter()
+            .rev()
+            .find(|entry| !entry.tests.is_empty())?;
+        let results: Vec<_> = e.tests.iter().map(|t| (&t.name, &t.verdict)).collect();
+        Some(serde_json::json!({"rule":e.rule,"applied":e.applied,"results":results}))
+    }
+    pub fn round(&self) -> u64 {
+        self.history.len() as u64 + 1
+    }
+    pub fn finish(&mut self, result: Result<Outcome>, at: u64) {
+        let Some(signals) = self.in_flight.take() else {
+            return;
+        };
+        let (applied, rule, why, tests) = match result {
+            Ok(o) => (o.passes(), o.rule, o.why, o.tests),
+            Err(err) => {
+                self.recent.merge(signals.clone());
+                (false, String::new(), err.into(), vec![])
+            }
+        };
+        self.history.push(Entry {
+            at,
+            applied,
+            rule,
+            why,
+            tests,
+            signals,
+        });
+    }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn replay_adoption() {
-        let mut s = State::default();
-        let mut t = Trial {
-            key: "writer".into(),
-            rule: "Check facts.".into(),
+    use serde_json::json;
+    fn batch(n: u64) -> Batch {
+        Batch {
+            rewrites: n,
             ..Default::default()
-        };
-        for _ in 0..3 {
-            t.rows.push(Row {
-                stage: "Test",
-                name: "Case",
-                verdict: "Better",
-                before: 1,
-                after: 0,
-            })
         }
-        assert!(!t.qualify());
-        t.rows.push(Row {
-            stage: "Holdout",
-            name: "Schema",
-            verdict: "Worse",
-            before: 0,
-            after: 0,
-        });
-        assert!(!t.qualify());
-        assert!(s.adopt(&t).is_err());
-        t.rows[3].verdict = "Tie";
-        t.passed = t.qualify();
-        assert!(t.passed);
-        assert!(s.adopt(&t).is_err());
-        s.enabled = true;
-        s.adopt(&t).unwrap();
-        assert_eq!(s.current("writer"), t.rule);
-        assert_eq!(s.current("other"), "");
-        assert!(s.adopt(&t).is_err());
-        s.versions.get_mut("writer").unwrap().pop();
-        assert_eq!(s.current("writer"), "");
     }
-    #[tokio::test]
-    #[ignore = "Live synthetic evaluation only"]
-    async fn live_lab() {
-        let trial = experiment(
-            State {
-                enabled: true,
+    fn outcome(results: &[&str]) -> Outcome {
+        Outcome {
+            rule: "Keep exceptions adjacent to their conditions.".into(),
+            why: "Separated exceptions can change meaning.".into(),
+            tests: results
+                .iter()
+                .map(|s| Test {
+                    name: "Synthetic".into(),
+                    verdict: s.to_string(),
+                    evidence: "Comparison".into(),
+                })
+                .collect(),
+        }
+    }
+    #[test]
+    fn auto_apply_is_persistent_and_keeps_new_feedback() {
+        let mut s = State::default();
+        assert!(s.observe(batch(1), 100));
+        s.record(Action::Edited);
+        assert!(!s.observe(batch(4), 4000));
+        s.finish(Ok(outcome(&["Tie", "Better", "Tie"])), 4100);
+        let mut restored: State = serde_json::from_value(json!(s)).unwrap();
+        assert_eq!(restored.recent.actions[&Action::Edited], 1);
+        assert_eq!(restored.recent.rewrites, 4);
+        assert_eq!(restored.history[0].signals.rewrites, 1);
+        assert_eq!(
+            restored.guidance("other", None),
+            "Keep exceptions adjacent to their conditions."
+        );
+        assert!(restored.observe(batch(1), 4200));
+        restored.finish(Err("Unavailable"), 4300);
+        assert_eq!(restored.current(), s.current());
+        assert_eq!(restored.recent.rewrites, 5);
+        assert!(!restored.observe(batch(1), 4301));
+        assert!(restored.observe(batch(1), 7800));
+    }
+    #[test]
+    fn no_unverified_rule_enters_rewrites() {
+        for results in [
+            vec!["Tie", "Tie", "Tie"],
+            vec!["Better", "Worse", "Tie"],
+            vec!["Better", "Uncertain", "Tie"],
+            vec!["Better", "Better", "Output failed"],
+            vec!["Better", "Better"],
+            vec!["Better", "Lost a requirement", "Tie"],
+        ] {
+            let mut s = State::default();
+            s.observe(batch(1), 1);
+            s.finish(Ok(outcome(&results)), 2);
+            assert_eq!(s.current(), "");
+            assert_eq!(s.history.len(), 1);
+            assert_eq!(s.previous_check().unwrap()["applied"], false);
+        }
+    }
+    #[test]
+    fn migrate_lab_without_reactivating_disabled_rules() {
+        let mut s:State=serde_json::from_value(json!({"enabled":true,"versions":{"old · high":["old guidance"]},"counts":{"old · high":{"copied":3}}})).unwrap();
+        let high = Some(Think::Level("high".into()));
+        assert_eq!(s.guidance("old", high.as_ref()).trim(), "old guidance");
+        assert_eq!(s.guidance("old", None), "");
+        assert_eq!(s.guidance("other", high.as_ref()), "");
+        s.enabled = Some(false);
+        assert_eq!(s.guidance("old", high.as_ref()), "");
+        assert!(s.observe(batch(1), 100));
+    }
+    #[test]
+    fn observation_never_serializes_free_text() {
+        use crate::{contract, pipeline::Candidate, review};
+        let private = "do not persist this";
+        let mut o = Output {
+            profile: review::Profile {
+                task: private.into(),
                 ..Default::default()
             },
-            &cloud::client(),
-            "glm-5.3-flash",
-            None,
-            |_| {},
-        )
-        .await
-        .unwrap();
-        println!("{}", json!(trial));
-        assert!(trial.rows.len() >= 2);
-        assert_eq!(trial.passed, trial.qualify())
+            requirements: vec![],
+            candidates: vec![Candidate {
+                name: private.into(),
+                hash: private.into(),
+                eligible: false,
+                draft: contract::Draft {
+                    prompt: private.into(),
+                    ..Default::default()
+                },
+                report: review::Report {
+                    findings: vec![contract::Finding::issue(
+                        "Missing", private, None, None, None,
+                    )],
+                    ..Default::default()
+                },
+            }],
+            votes: vec![],
+            recommended: None,
+            usage: Default::default(),
+            warnings: vec![],
+            writes: 1,
+            change: None,
+            blocked: None,
+        };
+        let b = Batch::observe(&private.repeat(2000), 2, &o).unwrap();
+        assert_eq!((b.long, b.locks, b.missed_constraints), (1, 2, 1));
+        assert!(!json!(b).to_string().contains(private));
+        o.candidates[0].draft.plain = true;
+        assert!(Batch::observe(private, 0, &o).is_none());
     }
 }

@@ -226,8 +226,10 @@ impl Finding {
     }
 }
 static NUMBER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:(at most|up to|no more than|fewer than|under|less than|at least|more than|exactly|max(?:imum)?(?: of)?|below|within)\s+)?(\d+(?:\.\d+)?|one|two|three|four|five|ten)[- ]*(words?|characters?|sentences?|minutes?|hours?|seconds?|days?|retries|revisions?|(?:corrective )?pass(?:es)?|attempts?|tokens?|pages?|bullets?|paragraphs?|items?|%)(?:\b|$|[., ])").unwrap()
+    Regex::new(r"(?i)\b(?:(at most|up to|no more than|fewer than|under|less than|at least|no fewer than|no less than|min(?:imum)?(?: of)?|more than|exactly|max(?:imum)?(?: of)?|below|within)\s+)?((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|one|two|three|four|five|ten)[- ]*(words?|characters?|sentences?|minutes?|hours?|seconds?|days?|retries|revisions?|(?:corrective )?pass(?:es)?|attempts?|tokens?|pages?|bullets?|paragraphs?|items?|%)(?:\b|$|[., ])").unwrap()
 });
+static POSTFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s+or\s+(less|fewer|more|greater)\b").unwrap());
 fn limits(s: &str) -> Vec<(String, String, String)> {
     NUMBER
         .captures_iter(s)
@@ -249,7 +251,7 @@ fn limits(s: &str) -> Vec<(String, String, String)> {
                 "ten" => "10",
                 x => x,
             }
-            .to_string();
+            .replace(',', "");
             let op = match c.get(1).map(|v| v.as_str().to_lowercase()).as_deref() {
                 Some("under" | "fewer than" | "less than" | "below")
                     if matches!(
@@ -261,19 +263,46 @@ fn limits(s: &str) -> Vec<(String, String, String)> {
                     "max"
                 }
                 Some("under" | "less than" | "below" | "fewer than") => "lt",
-                Some("at least") => "min",
+                Some(
+                    "at least" | "no fewer than" | "no less than" | "min" | "min of" | "minimum"
+                    | "minimum of",
+                ) => "min",
                 Some("more than") => "gt",
                 Some("exactly") => "exact",
                 Some(_) => "max",
-                None => "",
+                None => match POSTFIX.captures(&s[c.get(3).unwrap().end()..]) {
+                    Some(m) if matches!(m[1].to_ascii_lowercase().as_str(), "less" | "fewer") => {
+                        "max"
+                    }
+                    Some(_) => "min",
+                    None => "",
+                },
             };
             (unit, n, op.into())
         })
         .collect()
 }
-static LITERAL: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"`([^`\n]+)`|"([^"\n]+)"|“([^”\n]+)”|\b([A-Za-z][a-zA-Z0-9]+_[A-Za-z0-9_]+|[a-zA-Z0-9_-]+\.(?:rs|ts|js|py|md|csv|json|toml|yaml|txt))\b"#).unwrap()
+fn limit_counts(
+    limits: &[(String, String, String)],
+) -> std::collections::HashMap<(&str, &str, &str), usize> {
+    let mut counts = std::collections::HashMap::new();
+    for (unit, n, op) in limits {
+        *counts
+            .entry((unit.as_str(), n.as_str(), op.as_str()))
+            .or_default() += 1;
+        // Unqualified numbers can still be retained by an explicit bound.
+        *counts.entry((unit.as_str(), n.as_str(), "*")).or_default() += 1;
+    }
+    counts
+}
+static EXACT_CONTEXT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:verbatim|exact(?:ly)?|unchanged|identifiers?|literal(?:ly)?|fields?|keys?|preserve)\b").unwrap()
 });
+static IDENTIFIER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\b(?:[A-Za-z][a-zA-Z0-9]+_[A-Za-z0-9_]+|[a-zA-Z0-9_-]+\.(?:rs|ts|js|py|md|csv|json|toml|yaml|txt))\b").unwrap()
+});
+static LITERAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"`([^`\n]+)`|"([^"\n]+)"|“([^”\n]+)”"#).unwrap());
 static RETRY: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)\b(?:retry|revise|correct|repeat|try again)(?: the (?:draft|output))? (?:once|twice|if|until|as needed)|\b(?:one|two|1|2) corrective (?:pass|revision)").unwrap()
 });
@@ -390,12 +419,29 @@ pub fn local(
             found.push(f);
         }
     }
-    let all = limits(draft);
+    let original = limits(source);
+    let revised = limits(draft);
+    let before = limit_counts(&original);
+    let after = limit_counts(&revised);
+    // Deduplication is fine. A new value or qualifier alongside fewer
+    // mentions of the old limit can mean one occurrence was changed.
+    let changed_units: std::collections::HashSet<_> = after
+        .keys()
+        .filter(|key| !before.contains_key(*key))
+        .map(|key| key.0)
+        .collect();
     for r in requirements {
         for (unit, n, op) in limits(&r.text) {
-            if !all.iter().any(|(u, v, o)| {
-                *u == unit && *v == n && (op == *o || op.is_empty() || o.is_empty())
-            }) {
+            let key = (
+                unit.as_str(),
+                n.as_str(),
+                if op.is_empty() { "*" } else { op.as_str() },
+            );
+            let count = after.get(&key).copied().unwrap_or_default();
+            if count == 0
+                || (changed_units.contains(unit.as_str())
+                    && count < before.get(&key).copied().unwrap_or_default())
+            {
                 found.push(Finding::issue(
                     "Limit",
                     format!("Check the original {unit} limit ({n})."),
@@ -407,25 +453,17 @@ pub fn local(
                 ));
             }
         }
-        for caps in LITERAL.captures_iter(&r.text) {
-            let literal = caps.iter().skip(1).flatten().next().unwrap().as_str();
-            let line = r.text.to_lowercase();
-            if !exact_identifier(draft, literal)
-                && (caps.get(1).is_some()
-                    || caps.get(4).is_some()
-                    || [
-                        "verbatim",
-                        "exact",
-                        "unchanged",
-                        "identifier",
-                        "literal",
-                        "field",
-                        "key",
-                        "preserve",
-                    ]
-                    .iter()
-                    .any(|w| line.contains(w)))
-            {
+        // Check identifiers independently. Quotation marks can surround an
+        // entire error message containing multiple distinct identifiers.
+        let lower = r.text.to_lowercase();
+        let strict = EXACT_CONTEXT.is_match(&r.text);
+        let quoted = LITERAL
+            .captures_iter(&r.text)
+            .filter(|caps| strict || caps.get(1).is_some())
+            .filter_map(|caps| caps.iter().skip(1).flatten().next().map(|m| m.as_str()));
+        let mut checked = std::collections::HashSet::new();
+        for literal in quoted.chain(IDENTIFIER.find_iter(&r.text).map(|m| m.as_str())) {
+            if checked.insert(literal) && !exact_identifier(draft, literal) {
                 found.push(Finding::issue(
                     "Exact text",
                     format!("Missing “{literal}”."),
@@ -435,7 +473,6 @@ pub fn local(
                 ));
             }
         }
-        let lower = r.text.to_lowercase();
         if lower.contains("exactly") || lower.contains("only") {
             let original = keys(&r.text);
             let output = keys(draft);
@@ -472,6 +509,40 @@ pub fn local(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn limits_and_quoted_identifiers_survive_rewording() {
+        let flags = |s: &str, d: &str| local(s, &spans(s), d, &spans(d), &[]);
+        for (s, d) in [
+            ("Allow at least 1,000 words.", "Allow 1000 words."),
+            (
+                "A takes 12 days. B takes 12 days.",
+                "A takes 13 days. B takes 12 days.",
+            ),
+            (
+                "Under 30 minutes. Under 30 minutes.",
+                "30 minutes. Under 30 minutes.",
+            ),
+            (
+                "Log \"invalid account_key argument\".",
+                "Log \"invalid account_id argument\".",
+            ),
+        ] {
+            assert!(!flags(s, d).is_empty(), "{s}");
+        }
+        for (s, d) in [
+            ("At least 1,000 words.", "1000 words or more."),
+            ("At most 45 minutes.", "45 minutes or less."),
+            ("At least 7 days.", "A minimum of 7 days."),
+            ("Under 30 minutes. Under 30 minutes.", "Under 30 minutes."),
+            (
+                "Log \"invalid account_key argument\".",
+                "Report an error about account_key.",
+            ),
+        ] {
+            assert!(flags(s, d).is_empty(), "{s}");
+        }
+    }
+
     #[test]
     fn quotes_code_and_unicode_survive() {
         let s = "1. Explain “A. B.” now. Keep 0.5%. 山。\n```rs\nlet a=4; b();\n```\n{\"a\":\n 4}";

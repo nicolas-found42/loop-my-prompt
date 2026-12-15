@@ -173,6 +173,7 @@ const read = (f) => fs.readFileSync(path.join(__dirname, "../ui", f), "utf8");
       result: { ...result, change: [base.prompt, better.prompt] },
     });
     await press("Apply edit");
+    assert.deepEqual(await last(), { action: "lab", event: "shortened" });
     assert.equal(await page.textContent("#answer"), better.prompt);
     await click("inspect");
     await press("Undo");
@@ -200,35 +201,104 @@ const read = (f) => fs.readFileSync(path.join(__dirname, "../ui", f), "utf8");
     await click("copy");
     assert.equal((await last()).text, draft.prompt);
     await click("lab");
-    await press("Enable lab");
+    assert.match(await page.textContent("#content"), /No changes yet/);
+    const change = {
+      at: 1797216000,
+      applied: true,
+      rule: "Keep explicit exceptions beside the requirements they qualify.",
+      why: "Separating exceptions from the main instruction made them easy to overlook.",
+      signals: { rewrites: 5, blocking: 2, locks: 1 },
+      tests: [
+        {
+          name: "Recent patterns",
+          verdict: "Better",
+          evidence: "The new draft preserves both exceptions.",
+        },
+        {
+          name: "Unrelated task",
+          verdict: "Tie",
+          evidence: "Both preserve the format.",
+        },
+        {
+          name: "Long plan · 32 stages",
+          verdict: "Tie",
+          evidence: "32 IDs and exact output, passed → passed.",
+        },
+      ],
+    };
+    const state = {
+      history: [
+        change,
+        {
+          at: 1797219999,
+          applied: false,
+          rule: "",
+          why: "Check timed out.",
+          tests: [],
+        },
+      ],
+      recent: { rewrites: 2, actions: { shortened: 3 } },
+    };
+    await receive({ kind: "lab", state });
+    assert.match(
+      await page.textContent("#content"),
+      /Keep explicit exceptions/,
+    );
+    assert.doesNotMatch(await page.textContent("#content"), /timed out/);
+    assert.match(
+      await page.textContent("#actions"),
+      /DeepSeek V4.1 Flash · High/,
+    );
+    assert.equal(
+      await page.locator("#actions button,#content button").count(),
+      0,
+    );
+    await shot("lab");
+    await page.click("#content details summary");
+    assert(await page.isVisible("#content details p"));
+    await receive({ kind: "lab", state });
+    assert(await page.isVisible("#content details p"));
+    assert.match(
+      await page.textContent("#content details"),
+      /Previous guidance/,
+    );
+    await press("All checks");
+    assert.match(await page.textContent("#content"), /Check timed out/);
+    await press("How it works");
+    assert.match(await page.textContent("#content"), /Shortened/);
+    await click("closeSheet");
     await receive({
       kind: "lab",
-      state: { enabled: true, versions: {}, counts: {} },
+      state: { ...state, in_flight: { rewrites: 1 } },
     });
-    await shot("lab");
-    assert(
-      await page.evaluate(() => {
-        const cost = document.querySelector("#actions small");
-        return (
-          cost.textContent.includes("OpenRouter") &&
-          cost.getBoundingClientRect().bottom < innerHeight
-        );
-      }),
-    );
-    console.log(
-      "Lab cost visible at 820x500. Verified clean, flagged, interrupted and error review icons, singular flag label and blocked preview.",
-    );
-    await press("Run experiment");
-    id = (await last()).id;
-    assert.equal((await last()).source, undefined);
-    await press("Stop");
-    await click("closeSheet");
-    await receive({ kind: "evaluated", id, trial: {} });
     assert.equal(await page.isVisible("#sheet"), false);
+    assert.equal(
+      await page.evaluate(() => calls.some((c) => c.action === "trial")),
+      false,
+    );
+    assert(
+      await page.evaluate(() =>
+        calls
+          .filter((c) => c.action === "lab")
+          .every(
+            (c) => Object.keys(c).length === 2 && typeof c.event === "string",
+          ),
+      ),
+    );
+    await click("lab");
+    await receive({
+      kind: "labProgress",
+      message: "Test 2 of 3 · Unrelated task",
+    });
+    assert.match(await page.textContent("#labProgress"), /Test 2 of 3/);
+    await click("closeSheet");
     await click("new");
     await page.selectOption("#mode", "off");
     await page.fill("#source", "Test");
     await click("run");
+    await receive({ kind: "lab", state });
+    assert.equal(await page.isVisible("#sheet"), false);
+    assert.equal(await page.isEnabled("#run"), true);
     assert.equal((await last()).mode, "off");
     assert.deepEqual((await last()).locks, []);
     assert.deepEqual(errors, []);

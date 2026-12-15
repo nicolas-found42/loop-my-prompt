@@ -154,7 +154,9 @@ impl<'a> Batch<'a> {
     fn new(state: &'a Value, limit: usize) -> Result<Self> {
         let size = serde_json::to_vec(state).unwrap().len();
         if size > 21_000 {
-            return Err("Prompt too long for complete Jev review. Split it into smaller sections.");
+            return Err(
+                "This text exceeds the Jev review window. The rewrite is available with local checks only.",
+            );
         }
         Ok(Self {
             state,

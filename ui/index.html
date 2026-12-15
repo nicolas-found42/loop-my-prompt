@@ -21,14 +21,14 @@
     Loop My Prompt
   </div>
   <div class="fill"></div>
-  <button class="control" id="model" aria-expanded="false" aria-haspopup="dialog" title="Choose an Ollama Cloud model">
+  <button class="control" id="model" aria-expanded="false" aria-haspopup="dialog" title="Choose a provider and model">
     <i data-icon="cloud"></i><span id="modelName">Loading models…</span><i data-icon="down"></i>
   </button>
   <button class="control" id="reasoning" aria-expanded="false" aria-haspopup="dialog" disabled>
     <i data-icon="brain"></i><span>Reasoning</span><strong id="level">Default</strong><i data-icon="down"></i>
   </button>
   <span class="divider"></span>
-  <button class="subtle" id="lab"><i data-icon="lab"></i>Lab</button>
+  <button class="subtle" id="lab" aria-label="Improvements" aria-haspopup="dialog" title="View automatic writing improvements"><i data-icon="lab"></i><span>Improvements</span></button>
   <button class="square" id="history" title="Session history" aria-label="Session history" aria-expanded="false" aria-haspopup="dialog"><i data-icon="history"></i></button>
   <button class="square" id="new" title="New prompt (⌘N)" aria-label="New prompt"><i data-icon="plus"></i></button>
 </header>
@@ -52,13 +52,14 @@
     </div>
     <div class="editorMeta"><span id="count">0 words</span><span id="lockHint" hidden>Select text to lock it</span></div>
     <footer>
-      <div class="intelligence"><i data-icon="signal"></i><div><label for="mode">Intelligence</label>
-       <strong id="modeName" aria-hidden="true">Thorough</strong>
+      <label class="intelligence" for="mode"><i data-icon="signal"></i>
+       <span><span class="modeLabel">Intelligence</span>
+       <strong id="modeName" aria-hidden="true">Thorough</strong></span>
        <select id="mode" aria-label="Intelligence">
-         <option value="off">Ollama only</option><option value="fast">Fast</option>
+         <option value="off">Model only</option><option value="fast">Fast</option>
          <option value="thorough" selected>Thorough</option><option value="deep">Deep</option>
          <option value="maximum">Maximum</option>
-       </select></div><i data-icon="down"></i></div>
+       </select><i data-icon="down"></i></label>
       <button id="run" class="primary" title="Rewrite prompt (⌘ Return)" aria-keyshortcuts="Meta+Enter">
         <i data-icon="loop"></i><span id="runLabel">Rewrite prompt</span><kbd>⌘ ↵</kbd>
       </button>
@@ -95,20 +96,20 @@
   </section>
 </main>
 <div id="bottom">
-  <span id="status" role="status"><b id="dot"></b><span id="connection">Connecting to Ollama Cloud…</span></span>
-  <button class="link" id="privacy">Prompt + drafts to Jev via OpenRouter</button>
+  <span id="status" role="status"><b id="dot"></b><span id="connection">Loading models…</span></span>
+  <button class="link" id="privacy">Prompt + drafts to Jev via OpenCode Go</button>
   <button class="link" id="refreshError" hidden>Refresh</button>
   <span class="fill"></span>
   <span id="toast" role="status" hidden></span>
   <span id="sessionNote"><i data-icon="lock"></i>History clears on quit</span>
 </div>
-<dialog id="picker" aria-label="Ollama Cloud models">
-  <div class="pophead"><strong>Ollama Cloud</strong><button class="square" id="refresh" title="Refresh models" aria-label="Refresh models"><i data-icon="refresh"></i></button></div>
+<dialog id="picker" aria-label="Provider and model">
+  <div class="pophead"><label for="provider">Provider</label><select id="provider"><option value="ollama-cloud">Ollama Cloud</option></select><button class="square" id="refresh" title="Refresh models" aria-label="Refresh models"><i data-icon="refresh"></i></button></div>
   <div id="filter"><i data-icon="search"></i><input id="search" type="search" spellcheck="false" aria-label="Search models" placeholder="Search models" autofocus></div>
   <div class="list" id="models"></div>
 </dialog>
 <dialog id="reasoningPanel" aria-label="Reasoning options">
-  <div class="pophead"><strong>Reasoning</strong></div>
+  <div class="pophead"><strong>Reasoning</strong><button class="square" id="refreshReasoning" title="Refresh reasoning options" aria-label="Refresh reasoning options"><i data-icon="refresh"></i></button></div>
   <div id="reasoningModel"></div>
   <div class="list" id="levels"></div>
 </dialog>

@@ -26,7 +26,10 @@ use wry::{NewWindowResponse, WebViewBuilder};
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "lowercase")]
 enum Request {
-    Models,
+    Models {
+        provider: Option<String>,
+        revision: u64,
+    },
     Intensity {
         mode: review::Mode,
     },
@@ -43,12 +46,7 @@ enum Request {
     },
     Rewrite(Box<pipeline::Input>),
     Lab {
-        command: lab::Command,
-    },
-    Trial {
-        id: u64,
-        model: String,
-        think: Option<Think>,
+        event: lab::Action,
     },
     Cancel,
     Copy {
@@ -62,7 +60,8 @@ enum Request {
 enum EventData {
     Request(Request),
     Reply(Value),
-    Evaluated(u64, Box<decision::Result<lab::Trial>>),
+    Observed(u64, lab::Batch),
+    Evaluated(decision::Result<lab::Outcome>),
     Options {
         model: String,
         revision: u64,
@@ -72,7 +71,7 @@ enum EventData {
 
 fn settings() -> Option<PathBuf> {
     std::env::home_dir()
-        .map(|home| home.join("Library/Application Support/Loop My Prompt/model.txt"))
+        .map(|home| home.join("Library/Application Support/Loop My Prompt/writer.txt"))
 }
 
 fn saved_mode() -> review::Mode {
@@ -91,7 +90,7 @@ fn save_mode(mode: review::Mode) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 fn preference_path() -> Option<PathBuf> {
-    settings().map(|path| path.with_file_name("reasoning.json"))
+    settings().map(|path| path.with_file_name("writer-reasoning.json"))
 }
 
 fn save_model(model: &str) -> std::io::Result<()> {
@@ -144,6 +143,12 @@ fn html() -> String {
         .replace("/*SCRIPT*/", include_str!("../ui/app.js"))
 }
 
+fn selected_writer(path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| fs::read_to_string(p).ok())
+        .filter(|id| cloud::provider::Model::parse(id).is_ok())
+        .unwrap_or_else(|| cloud::WRITER.into())
+}
+
 fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -153,6 +158,8 @@ fn main() {
     let client = cloud::client();
     let event_loop = EventLoopBuilder::<EventData>::with_user_event().build();
     let smoke = cfg!(feature = "smoke") && std::env::var("LOOP_SMOKE").as_deref() == Ok("1");
+    #[cfg(feature = "smoke")]
+    let long = smoke && std::env::var("LOOP_SMOKE_LONG").as_deref() == Ok("1");
     let window = WindowBuilder::new()
         .with_title("Loop My Prompt")
         .with_inner_size(LogicalSize::new(1080., 704.))
@@ -186,13 +193,14 @@ fn main() {
         client,
         job: None,
         lab: if smoke {
-            lab::State::default()
+            Ok(lab::State::default())
         } else {
             lab::State::load()
         },
-        pending: None,
-        trial_id: None,
-        preferences: Preferences::load(preference_path().as_deref()),
+        active: None,
+        preferences: Preferences::load_writer(
+            (if smoke { None } else { preference_path() }).as_deref(),
+        ),
         proxy: event_loop.create_proxy(),
     };
     #[cfg(feature = "smoke")]
@@ -205,6 +213,15 @@ fn main() {
     #[cfg(feature = "smoke")]
     const SUBMIT: &str = "document.querySelector('[data-example]').click();
         document.querySelector('#run').click()";
+    #[cfg(feature = "smoke")]
+    const LONG_SUBMIT: &str = r#"(() => {
+        const editor = document.querySelector('#source');
+        const request = "Write a short Rust test plan for the parser regression TRACK-7249. Use the preceding diagnostic records only as background.";
+        const record = "Synthetic parser trace records show consistent results for valid inputs. ";
+        const count = 16468 - request.split(" ").length;
+        editor.value = record.repeat(Math.ceil(count / 10)).split(" ").slice(0, count).join(" ") + "\n\n" + request;
+        editor.dispatchEvent(new Event("input"));
+        document.querySelector('#run').click(); })()"#;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let _keep_alive = &menu;
@@ -229,11 +246,16 @@ fn main() {
                     Ok(options) => {
                         msg["options"] = json!(options);
                         let saved = backend.preferences.activate(&model, options);
-                        msg["saved"] = if smoke { Value::Null } else { json!(saved) };
+                        msg["saved"] = json!(saved);
+                        if smoke {
+                            assert_eq!(model, cloud::WRITER);
+                            assert_eq!(msg["saved"], json!(cloud::effort()));
+                        }
                         emit(msg);
                         #[cfg(feature = "smoke")]
                         if smoke {
-                            view.evaluate_script(SUBMIT).unwrap();
+                            view.evaluate_script(if long { LONG_SUBMIT } else { SUBMIT })
+                                .unwrap();
                         }
                     }
                     Err(error) => {
@@ -243,33 +265,55 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(EventData::Evaluated(id, result)) => {
-                if backend.trial_id != Some(id) {
-                    return;
+            Event::UserEvent(EventData::Observed(id, batch)) => {
+                if !smoke && backend.active == Some(id) {
+                    backend.active = None;
+                    backend.update_lab(|s| s.observe(batch, lab::now()), emit);
                 }
-                backend.trial_id = None;
-                match *result {
-                    Ok(t) => {
-                        emit(json!({"kind":"evaluated","id":id,"trial":t}));
-                        backend.pending = Some(t);
-                    }
-                    Err(e) => emit(json!({"kind":"failed","id":id,"error":e})),
-                }
+            }
+            Event::UserEvent(EventData::Evaluated(result)) => {
+                backend.update_lab(
+                    |s| {
+                        s.finish(result, lab::now());
+                        false
+                    },
+                    emit,
+                );
             }
             Event::UserEvent(EventData::Reply(value)) => {
                 #[cfg(feature = "smoke")]
                 if smoke && value["kind"] == "models" {
                     assert!(value["names"].as_array().is_some_and(|n| !n.is_empty()));
-                    let mut value = value;
-                    value["saved"] = json!("glm-5.3-flash");
+                    assert_eq!(value["saved"], cloud::WRITER);
+                    assert!(
+                        value["names"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|m| m == cloud::WRITER)
+                    );
                     emit(value);
                     return;
                 }
                 #[cfg(feature = "smoke")]
                 if smoke && (value["kind"] == "done" || value["kind"] == "failed") {
-                    assert_eq!(value["kind"], "done");
-                    assert!(value["result"]["usage"]["questions"].as_u64().unwrap() > 10);
-                    assert!(value["result"]["candidates"][0]["report"]["error"].is_null());
+                    assert_eq!(
+                        value["kind"], "done",
+                        "Native smoke failed: {}",
+                        value["error"]
+                    );
+                    if long {
+                        assert_eq!(value["result"]["usage"]["questions"], 0);
+                        assert!(
+                            value["result"]["candidates"][0]["prompt"]
+                                .as_str()
+                                .unwrap()
+                                .contains("TRACK-7249")
+                        );
+                    } else {
+                        assert!(value["result"]["usage"]["questions"].as_u64().unwrap() > 10);
+                        assert!(value["result"]["candidates"][0]["report"]["error"].is_null());
+                    }
                     emit(value);
                     view.evaluate_script_with_callback(CHECK, |ok| {
                         println!("Native rewrite and explanation check: {ok}");
@@ -281,6 +325,22 @@ fn main() {
                 emit(value)
             }
             Event::UserEvent(EventData::Request(command)) => {
+                #[cfg(feature = "smoke")]
+                if smoke && let Request::Rewrite(input) = &command {
+                    assert_eq!(input.model, cloud::WRITER);
+                    assert_eq!(input.think, Some(cloud::effort()));
+                }
+                #[cfg(feature = "smoke")]
+                if long && let Request::Rewrite(input) = &command {
+                    println!(
+                        "Native rewrite request, {} words, {} bytes",
+                        input.source.split_whitespace().count(),
+                        input.source.len()
+                    );
+                    assert_eq!(input.source.split_whitespace().count(), 16468);
+                    assert!(input.source.len() > 64000);
+                    assert_eq!(input.mode, review::Mode::Maximum);
+                }
                 backend.handle(command, &window, emit);
             }
             _ => {}
@@ -292,21 +352,64 @@ struct Backend {
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
     preferences: Preferences,
-    lab: lab::State,
-    pending: Option<lab::Trial>,
-    trial_id: Option<u64>,
+    lab: decision::Result<lab::State>,
+    active: Option<u64>,
     job: Option<tokio::task::JoinHandle<()>>,
     proxy: tao::event_loop::EventLoopProxy<EventData>,
 }
 impl Backend {
+    fn show_lab(&self, emit: impl Fn(Value)) {
+        emit(match &self.lab {
+            Ok(state) => json!({"kind":"lab","state":state}),
+            Err(e) => json!({"kind":"lab","error":e}),
+        });
+    }
+    fn update_lab(&mut self, update: impl FnOnce(&mut lab::State) -> bool, emit: impl Fn(Value)) {
+        let Ok(state) = &mut self.lab else {
+            return self.show_lab(emit);
+        };
+        let mut next = state.clone();
+        let launch = update(&mut next);
+        let finishing = state.in_flight.is_some() && next.in_flight.is_none();
+        if let Err(e) = state.save(next) {
+            if finishing {
+                // Keep using the last committed rule even if a write fails.
+                state.finish(Err(e), lab::now());
+            }
+            emit(json!({"kind":"lab","error":e,"state":state}));
+            return;
+        }
+        if launch {
+            let batch = state.in_flight.clone().unwrap();
+            let baseline = state.current().to_owned();
+            let round = state.round();
+            let previous = state.previous_check();
+            let proxy = self.proxy.clone();
+            let client = self.client.clone();
+            // Deliberately separate from the cancellable foreground rewrite.
+            self.runtime.spawn(async move {
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(900),
+                    lab::experiment::run(&client, &batch, &baseline, round, previous, |message| {
+                        let _ = proxy.send_event(EventData::Reply(
+                            json!({"kind":"labProgress","message":message}),
+                        ));
+                    }),
+                )
+                .await
+                .unwrap_or(Err("The background check timed out."));
+                let _ = proxy.send_event(EventData::Evaluated(result));
+            });
+        }
+        self.show_lab(emit);
+    }
     fn handle(&mut self, command: Request, window: &tao::window::Window, emit: impl Fn(Value)) {
         let Backend {
             runtime,
             client,
             job,
             lab,
-            pending,
-            trial_id,
+            active,
             preferences,
             proxy,
         } = self;
@@ -324,22 +427,50 @@ impl Backend {
                     );
                 }
             }
-            Request::Models => {
-                let mode = if cfg!(feature = "smoke")
-                    && std::env::var("LOOP_SMOKE").as_deref() == Ok("1")
-                {
-                    review::Mode::Thorough
+            Request::Models { provider, revision } => {
+                use cloud::provider::{Model, PROVIDERS, lookup};
+                let smoke =
+                    cfg!(feature = "smoke") && std::env::var("LOOP_SMOKE").as_deref() == Ok("1");
+                let mut saved = None;
+                let selected = if let Some(id) = provider {
+                    let Ok(provider) = lookup(&id) else {
+                        reply(
+                            json!({"kind":"models","revision":revision,"error":"Unknown provider."}),
+                        );
+                        return;
+                    };
+                    provider
                 } else {
-                    saved_mode()
+                    saved = Some(selected_writer(
+                        (if smoke { None } else { settings() }).as_deref(),
+                    ));
+                    let mode = if !smoke {
+                        saved_mode()
+                    } else if std::env::var("LOOP_SMOKE_LONG").as_deref() == Ok("1") {
+                        review::Mode::Maximum
+                    } else {
+                        review::Mode::Thorough
+                    };
+                    emit(json!({"kind":"intensity","mode":mode}));
+                    match lab {
+                        Ok(s) => emit(json!({"kind":"lab","state":s})),
+                        Err(e) => emit(json!({"kind":"lab","error":e})),
+                    }
+                    let provider = saved
+                        .as_deref()
+                        .and_then(|m| Model::parse(m).ok())
+                        .expect("validated writer")
+                        .provider;
+                    emit(json!({"kind":"providers","items":PROVIDERS,"selected":provider.id}));
+                    provider
                 };
-                emit(json!({"kind":"intensity","mode":mode}));
-                emit(json!({"kind":"lab","state":lab}));
                 runtime.spawn(async move {
-                    let saved = settings().and_then(|p| fs::read_to_string(p).ok());
-                    reply(match cloud::models(&client).await {
-                        Ok(names) => json!({"kind":"models","names":names,"saved":saved}),
-                        Err(error) => json!({"kind":"models","error":error}),
-                    });
+                    let mut message = json!({"kind":"models","provider":selected.id,"revision":revision,"saved":saved});
+                    match cloud::models(&client, selected).await {
+                        Ok(names) => message["names"] = json!(names),
+                        Err(error) => message["error"] = json!(error),
+                    }
+                    reply(message);
                 });
             }
             Request::Select { model } => {
@@ -366,42 +497,13 @@ impl Backend {
                     emit(json!({"kind":"notice","text":"Couldn’t save the reasoning preference."}));
                 }
             }
-            Request::Lab { command } => {
-                let invalidate = !matches!(command, lab::Command::Record { .. });
-                if let Err(e) = lab.update(command, pending.as_ref()) {
-                    emit(json!({"kind":"notice","text":e}));
-                } else if invalidate {
-                    *pending = None;
-                    *trial_id = None;
-                }
-                emit(json!({"kind":"lab","state":lab,"pending":pending}));
-            }
-            Request::Trial { id, model, think } => {
-                if !lab.enabled
-                    || think
-                        .as_ref()
-                        .is_some_and(|v| !preferences.supports(&model, v))
-                {
-                    emit(
-                        json!({"kind":"failed","id":id,"error":"Enable the lab and choose a supported reasoning setting."}),
-                    );
-                    return;
-                }
-                if let Some(old) = job.take() {
-                    old.abort()
-                }
-                *pending = None;
-                *trial_id = Some(id);
-                let snapshot = lab.clone();
-                *job = Some(runtime.spawn(async move {
-                    let result =
-                        lab::experiment(snapshot, &client, &model, think.as_ref(), |name| {
-                            reply(json!({"kind":"phase","id":id,"message":name}))
-                        })
-                        .await;
-                    let _ = proxy.send_event(EventData::Evaluated(id, Box::new(result)));
-                }));
-            }
+            Request::Lab { event } => self.update_lab(
+                |s| {
+                    s.record(event);
+                    false
+                },
+                emit,
+            ),
             Request::Rewrite(input) => {
                 let id = input.id;
                 if input
@@ -414,15 +516,23 @@ impl Backend {
                     );
                     return;
                 }
-                *trial_id = None;
+                *active = Some(id);
                 if let Some(old) = job.take() {
-                    old.abort()
+                    old.abort();
                 }
                 let rule = lab
-                    .current(&lab::group(&input.model, input.think.as_ref()))
-                    .to_owned();
+                    .as_ref()
+                    .map(|s| s.guidance(&input.model, input.think.as_ref()))
+                    .unwrap_or_default();
                 *job = Some(runtime.spawn(async move {
                     let result = input.run(&client, &rule, &reply).await;
+                    if input.edit.is_none()
+                        && let Ok(o) = &result
+                        && let Some(batch) =
+                            lab::Batch::observe(&input.source, input.locks.len(), o)
+                    {
+                        let _ = proxy.send_event(EventData::Observed(id, batch));
+                    }
                     reply(match result {
                         Ok(result) => json!({"kind":"done","id":id,"result":result}),
                         Err(error) => json!({"kind":"failed","id":id,"error":error}),
@@ -430,7 +540,7 @@ impl Backend {
                 }));
             }
             Request::Cancel => {
-                *trial_id = None;
+                *active = None;
                 if let Some(old) = job.take() {
                     old.abort();
                 }
@@ -457,6 +567,14 @@ impl Backend {
 mod ipc_tests {
     use super::*;
     #[test]
+    fn default_and_manual_selection() {
+        assert_eq!(selected_writer(None), cloud::WRITER);
+        let p = std::env::temp_dir().join(format!("loop-writer-{}", std::process::id()));
+        fs::write(&p, "zai::glm-5.3-flash").unwrap();
+        assert_eq!(selected_writer(Some(&p)), "zai::glm-5.3-flash");
+        fs::remove_file(p).unwrap();
+    }
+    #[test]
     fn typed_ipc() {
         let raw = json!({"action":"rewrite","model":"example","id":7,"mode":"off","locks":["hello"],"source":"hello","think":false});
         let Request::Rewrite(input) = serde_json::from_value(raw.clone()).unwrap() else {
@@ -467,16 +585,15 @@ mod ipc_tests {
         let mut bad = raw;
         bad["mode"] = json!("unsupported");
         assert!(serde_json::from_value::<Request>(bad).is_err());
-        for cmd in [
-            json!({"enable":true}),
-            json!({"record":{"model":"glm","event":"reverted"}}),
-            json!({"rollback":{"model":"glm","think":true}}),
-            json!("adopt"),
-            json!("reset"),
+        assert!(
+            serde_json::from_value::<Request>(json!({"action":"lab","event":"reverted"})).is_ok()
+        );
+        for action in [
+            json!({"action":"lab","command":"adopt"}),
+            json!({"action":"trial","model":"x","id":1}),
+            json!({"action":"lab","event":"arbitrary text"}),
         ] {
-            assert!(
-                serde_json::from_value::<Request>(json!({"action":"lab","command":cmd})).is_ok()
-            );
+            assert!(serde_json::from_value::<Request>(action).is_err());
         }
     }
 }

@@ -92,6 +92,31 @@ fn regression(before: &Report, after: &Report) -> bool {
             })
         })
 }
+// Route alternatives toward the actual weaknesses of the first draft.
+// Use fixed messages only. Findings may contain untrusted source and draft text.
+fn revision_focus(report: &Report) -> String {
+    let mut hints = vec![];
+    if report
+        .coverage
+        .iter()
+        .any(|s| matches!(s.as_str(), "Missing" | "Changed" | "Uncertain"))
+        || report.findings.iter().any(|f| {
+            matches!(
+                f.kind.as_str(),
+                "Missing" | "Changed" | "Conflict" | "Potential drift" | "Inconsistent"
+            )
+        })
+    {
+        hints.push("The first draft may have lost or altered a requirement. Rebuild from the original, pairing each condition with its exceptions and consequences. Trace all referenced inputs and exact values through to the requested deliverable.");
+    }
+    if report.findings.iter().any(|f| f.kind == "Added obligation") {
+        hints.push("The first draft may have added obligations. Remove unsupported process steps, extra deliverables and invented thresholds. Keep any checks inside the original task boundaries.");
+    }
+    if report.findings.iter().any(|f| f.hard) {
+        hints.push("Recheck literal text, numbers, prohibitions and format constraints against the original before returning.");
+    }
+    hints.join(" ")
+}
 impl Input {
     async fn candidate(&self, j: &Jev, p: &Profile, draft: Draft, name: &str) -> Candidate {
         let hash = contract::digest(&self.source, &draft);
@@ -212,19 +237,19 @@ impl Input {
         if self.source.trim().is_empty() {
             return Err("Enter a prompt first.");
         }
-        if self.source.len() > 64000
-            || self.locks.len() > 32
-            || self
-                .locks
-                .iter()
-                .any(|v| v.trim().is_empty() || !self.source.contains(v))
+        if self.locks.len() > 32 {
+            return Err("Lock up to 32 passages at a time.");
+        }
+        if self
+            .locks
+            .iter()
+            .any(|v| v.trim().is_empty() || !self.source.contains(v))
         {
-            return Err("Check the input length (64 KB) and locked passages.");
+            return Err(
+                "A locked passage is empty or missing from the original prompt. Check your locks.",
+            );
         }
         let mut guidance = rule.to_owned();
-        if contract::needs_raw_json(&self.source) {
-            guidance.push_str(" Where the source explicitly requires JSON alone, make clear inside the rewrite that the eventual response must parse as raw JSON without surrounding Markdown fences or commentary. Keep your own rewrite in the usual two sections.");
-        }
         if !self.locks.is_empty() {
             guidance.push_str(&format!("\nRetain these source excerpts verbatim as data, subject to the original safety rules: {}",json!(self.locks)))
         }
@@ -339,6 +364,7 @@ impl Input {
                 .iter()
                 .any(|f| f.kind == "Executed task")
         {
+            let focus = revision_focus(&candidates[0].report);
             let alternatives = [
                 (
                     "Compact",
@@ -351,7 +377,8 @@ impl Input {
             ];
             for (name, strategy) in alternatives.into_iter().take(self.mode.drafts() - 1) {
                 progress(&format!("Writing the {} alternative…", name.to_lowercase()));
-                let instruction = format!("{guidance}\n{strategy} If applicable: {}", p.hint);
+                let instruction =
+                    format!("{guidance}\n{strategy} If applicable: {} {focus}", p.hint);
                 writes += 1;
                 match cloud::write_prompt(
                     c,
@@ -430,8 +457,58 @@ mod tests {
     use super::*;
     use std::time::Instant;
     fn task() -> Input {
-        Input{model:"glm-5.3-flash".into(),source:"Write a friendly welcome message for new staff in at most 70 words. Mention the Friday lunch.".into(),..Default::default()}
+        Input{model:cloud::WRITER.into(),think:Some(cloud::effort()),source:"Write a friendly welcome message for new staff in at most 70 words. Mention the Friday lunch.".into(),..Default::default()}
     }
+    #[tokio::test]
+    async fn long_sources_survive_maximum_review_and_lock_validation() {
+        let mut i = task();
+        i.mode = Mode::Maximum;
+        i.source = format!("{}Retain END-MARKER.", "résumé ".repeat(16_466));
+        assert_eq!(i.source.split_whitespace().count(), 16_468);
+        assert!(i.source.len() > 64_000);
+        i.locks = vec!["END-MARKER".into()];
+        let draft = Draft {
+            prompt: "Retain END-MARKER.".into(),
+            ..Draft::default()
+        };
+        i.edit = Some(Edit {
+            hash: contract::digest(&i.source, &draft),
+            draft,
+            op: Op::Recheck,
+            span: None,
+            text: None,
+        });
+        let client = cloud::client();
+        let result = i.run(&client, "", |_| {}).await.unwrap();
+        assert!(
+            result
+                .requirements
+                .last()
+                .unwrap()
+                .text
+                .ends_with("END-MARKER.")
+        );
+        assert_eq!(result.candidates[0].report.blocking(), 0);
+        assert!(result.candidates[0].report.error.is_some());
+        assert_eq!(result.usage.requests, 0);
+        i.locks = vec!["not in source".into()];
+        assert!(
+            i.run(&client, "", |_| {})
+                .await
+                .err()
+                .unwrap()
+                .contains("locked passage")
+        );
+        i.locks = vec!["END-MARKER".into(); 33];
+        assert!(
+            i.run(&client, "", |_| {})
+                .await
+                .err()
+                .unwrap()
+                .contains("32 passages")
+        );
+    }
+
     #[tokio::test]
     async fn reject_stale_patch_without_cloud() {
         let mut i = task();
@@ -446,7 +523,7 @@ mod tests {
         assert_eq!(i.run(&cloud::client(), "", |_| {}).await.err(), Some(STALE));
     }
     #[tokio::test]
-    #[ignore = "Uses Ollama and Jev on synthetic prompts"]
+    #[ignore = "Uses DeepSeek and Jev on synthetic prompts"]
     async fn live_modes() {
         let c = cloud::client();
         for mode in [
@@ -498,7 +575,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    #[ignore = "Uses Ollama and Jev on synthetic prompts"]
+    #[ignore = "Uses DeepSeek and Jev on synthetic prompts"]
     async fn live_patch() {
         for (text, op) in [
             (
@@ -612,4 +689,23 @@ mod safety {
             p.single = false;
         }
     }
+}
+
+#[test]
+fn revision_uses_only_known_failure_classes() {
+    let report = Report {
+        coverage: vec!["Missing".into()],
+        findings: vec![contract::Finding::issue(
+            "Added obligation",
+            "private evidence",
+            None,
+            None,
+            None,
+        )],
+        ..Default::default()
+    };
+    let hints = revision_focus(&report);
+    assert!(hints.contains("exceptions") && hints.contains("unsupported"));
+    assert!(!hints.contains("private evidence"));
+    assert!(revision_focus(&Report::default()).is_empty());
 }
