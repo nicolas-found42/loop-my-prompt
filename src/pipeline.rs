@@ -457,7 +457,7 @@ mod tests {
     use super::*;
     use std::time::Instant;
     fn task() -> Input {
-        Input{model:"glm-5.3-flash".into(),source:"Write a friendly welcome message for new staff in at most 70 words. Mention the Friday lunch.".into(),..Default::default()}
+        Input{model:cloud::WRITER.into(),think:Some(cloud::effort()),source:"Write a friendly welcome message for new staff in at most 70 words. Mention the Friday lunch.".into(),..Default::default()}
     }
     #[tokio::test]
     async fn long_sources_survive_maximum_review_and_lock_validation() {
@@ -523,7 +523,7 @@ mod tests {
         assert_eq!(i.run(&cloud::client(), "", |_| {}).await.err(), Some(STALE));
     }
     #[tokio::test]
-    #[ignore = "Uses Ollama and Jev on synthetic prompts"]
+    #[ignore = "Uses DeepSeek and Jev on synthetic prompts"]
     async fn live_modes() {
         let c = cloud::client();
         for mode in [
@@ -575,7 +575,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    #[ignore = "Uses Ollama and Jev on synthetic prompts"]
+    #[ignore = "Uses DeepSeek and Jev on synthetic prompts"]
     async fn live_patch() {
         for (text, op) in [
             (

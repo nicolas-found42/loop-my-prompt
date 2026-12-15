@@ -71,7 +71,7 @@ enum EventData {
 
 fn settings() -> Option<PathBuf> {
     std::env::home_dir()
-        .map(|home| home.join("Library/Application Support/Loop My Prompt/model.txt"))
+        .map(|home| home.join("Library/Application Support/Loop My Prompt/writer.txt"))
 }
 
 fn saved_mode() -> review::Mode {
@@ -90,7 +90,7 @@ fn save_mode(mode: review::Mode) -> std::io::Result<()> {
     fs::rename(tmp, path)
 }
 fn preference_path() -> Option<PathBuf> {
-    settings().map(|path| path.with_file_name("reasoning.json"))
+    settings().map(|path| path.with_file_name("writer-reasoning.json"))
 }
 
 fn save_model(model: &str) -> std::io::Result<()> {
@@ -143,8 +143,11 @@ fn html() -> String {
         .replace("/*SCRIPT*/", include_str!("../ui/app.js"))
 }
 
-#[cfg(feature = "smoke")]
-const LONG_MODEL: &str = "opencode-go::deepseek-v4.1-flash";
+fn selected_writer(path: Option<&std::path::Path>) -> String {
+    path.and_then(|p| fs::read_to_string(p).ok())
+        .filter(|id| cloud::provider::Model::parse(id).is_ok())
+        .unwrap_or_else(|| cloud::WRITER.into())
+}
 
 fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -195,7 +198,9 @@ fn main() {
             lab::State::load()
         },
         active: None,
-        preferences: Preferences::load(preference_path().as_deref()),
+        preferences: Preferences::load_writer(
+            (if smoke { None } else { preference_path() }).as_deref(),
+        ),
         proxy: event_loop.create_proxy(),
     };
     #[cfg(feature = "smoke")]
@@ -241,18 +246,10 @@ fn main() {
                     Ok(options) => {
                         msg["options"] = json!(options);
                         let saved = backend.preferences.activate(&model, options);
-                        msg["saved"] = if smoke { Value::Null } else { json!(saved) };
-                        #[cfg(feature = "smoke")]
-                        if long {
-                            assert_eq!(model, LONG_MODEL);
-                            assert!(
-                                msg["options"]["values"]
-                                    .as_array()
-                                    .unwrap()
-                                    .iter()
-                                    .any(|level| level == "low")
-                            );
-                            msg["saved"] = json!("low");
+                        msg["saved"] = json!(saved);
+                        if smoke {
+                            assert_eq!(model, cloud::WRITER);
+                            assert_eq!(msg["saved"], json!(cloud::effort()));
                         }
                         emit(msg);
                         #[cfg(feature = "smoke")]
@@ -287,24 +284,24 @@ fn main() {
                 #[cfg(feature = "smoke")]
                 if smoke && value["kind"] == "models" {
                     assert!(value["names"].as_array().is_some_and(|n| !n.is_empty()));
-                    let mut value = value;
-                    if !long {
-                        value["saved"] = json!("glm-5.3-flash");
-                    } else {
-                        assert!(
-                            value["names"]
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .any(|m| m == LONG_MODEL)
-                        );
-                    }
+                    assert_eq!(value["saved"], cloud::WRITER);
+                    assert!(
+                        value["names"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .any(|m| m == cloud::WRITER)
+                    );
                     emit(value);
                     return;
                 }
                 #[cfg(feature = "smoke")]
                 if smoke && (value["kind"] == "done" || value["kind"] == "failed") {
-                    assert_eq!(value["kind"], "done");
+                    assert_eq!(
+                        value["kind"], "done",
+                        "Native smoke failed: {}",
+                        value["error"]
+                    );
                     if long {
                         assert_eq!(value["result"]["usage"]["questions"], 0);
                         assert!(
@@ -329,6 +326,11 @@ fn main() {
             }
             Event::UserEvent(EventData::Request(command)) => {
                 #[cfg(feature = "smoke")]
+                if smoke && let Request::Rewrite(input) = &command {
+                    assert_eq!(input.model, cloud::WRITER);
+                    assert_eq!(input.think, Some(cloud::effort()));
+                }
+                #[cfg(feature = "smoke")]
                 if long && let Request::Rewrite(input) = &command {
                     println!(
                         "Native rewrite request, {} words, {} bytes",
@@ -338,7 +340,6 @@ fn main() {
                     assert_eq!(input.source.split_whitespace().count(), 16468);
                     assert!(input.source.len() > 64000);
                     assert_eq!(input.mode, review::Mode::Maximum);
-                    assert_eq!(input.think, Some(Think::Level("low".into())));
                 }
                 backend.handle(command, &window, emit);
             }
@@ -440,19 +441,15 @@ impl Backend {
                     };
                     provider
                 } else {
-                    let mode = if smoke {
-                        #[cfg(feature = "smoke")]
-                        if std::env::var("LOOP_SMOKE_LONG").as_deref() == Ok("1") {
-                            saved = Some(LONG_MODEL.into());
-                        }
-                        if saved.is_some() {
-                            review::Mode::Maximum
-                        } else {
-                            review::Mode::Thorough
-                        }
-                    } else {
-                        saved = settings().and_then(|p| fs::read_to_string(p).ok());
+                    saved = Some(selected_writer(
+                        (if smoke { None } else { settings() }).as_deref(),
+                    ));
+                    let mode = if !smoke {
                         saved_mode()
+                    } else if std::env::var("LOOP_SMOKE_LONG").as_deref() == Ok("1") {
+                        review::Mode::Maximum
+                    } else {
+                        review::Mode::Thorough
                     };
                     emit(json!({"kind":"intensity","mode":mode}));
                     match lab {
@@ -462,7 +459,8 @@ impl Backend {
                     let provider = saved
                         .as_deref()
                         .and_then(|m| Model::parse(m).ok())
-                        .map_or(&PROVIDERS[0], |m| m.provider);
+                        .expect("validated writer")
+                        .provider;
                     emit(json!({"kind":"providers","items":PROVIDERS,"selected":provider.id}));
                     provider
                 };
@@ -568,6 +566,14 @@ impl Backend {
 #[cfg(test)]
 mod ipc_tests {
     use super::*;
+    #[test]
+    fn default_and_manual_selection() {
+        assert_eq!(selected_writer(None), cloud::WRITER);
+        let p = std::env::temp_dir().join(format!("loop-writer-{}", std::process::id()));
+        fs::write(&p, "zai::glm-5.3-flash").unwrap();
+        assert_eq!(selected_writer(Some(&p)), "zai::glm-5.3-flash");
+        fs::remove_file(p).unwrap();
+    }
     #[test]
     fn typed_ipc() {
         let raw = json!({"action":"rewrite","model":"example","id":7,"mode":"off","locks":["hello"],"source":"hello","think":false});

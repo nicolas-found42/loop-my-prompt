@@ -126,6 +126,7 @@ const read = (name) => fs.readFileSync(__dirname + "/../ui/" + name, "utf8");
       });
     await page.getByRole("button", { name: "Max", exact: true }).click();
     assert.deepEqual(await last(), { action: "remember", model, think: "max" });
+    assert.match(await page.textContent("#privacy"), /Jev via OpenCode Go/);
     await page.selectOption("#mode", "off");
     assert.match(await page.textContent("#privacy"), /Only OpenCode Go/);
     await click("privacy");

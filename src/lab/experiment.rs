@@ -1,14 +1,14 @@
 // No user text, tools, URLs or foreground model selection enter this module.
 use super::{Batch, Outcome, Test};
-use crate::{cloud, contract, decision::Result, reasoning::Think};
+use crate::{
+    cloud,
+    cloud::{WRITER as MODEL, effort},
+    contract,
+    decision::Result,
+};
 use reqwest::Client;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
-
-pub const MODEL: &str = "opencode-go::deepseek-v4.1-flash";
-fn effort() -> Think {
-    Think::Level("max".into())
-}
 
 async fn ask(c: &Client, instruction: &str, data: &str) -> Result<String> {
     cloud::generate(c, MODEL, Some(&effort()), instruction, data, |_| {}).await
@@ -277,7 +277,7 @@ mod checks {
         let (url, request) = m.request("test", "test", Some(&effort()));
         assert!(url.contains("opencode.ai/inference/go/"));
         assert_eq!(request["model"], "deepseek-v4.1-flash");
-        assert_eq!(request["reasoning_effort"], "max");
+        assert_eq!(request["reasoning_effort"], "high");
         assert!(decode::<Vote>(r#"{"winner":"A"}"#).is_err());
         let vote = |winner| Vote {
             winner,

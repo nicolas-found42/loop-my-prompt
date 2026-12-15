@@ -8,7 +8,7 @@ Version 2.1 separates the editable source on the left from the charcoal rewrite 
 
 ## Getting started
 
-Launch **Loop My Prompt** from Applications. Choose a provider and model from the cloud menu, type or paste your prompt, and press **⌘ Return**. Try a built-in writing, coding or research example to see the flow. On first launch the app looks for `glm-5.3-flash` on Ollama Cloud. On later launches it loads the last provider and model you selected. Opening the cloud menu refreshes the current provider’s model list in the background. Browsing another provider fetches its list immediately. Click a model to switch. The status bar shows which provider will receive the next rewrite.
+Launch **Loop My Prompt** from Applications. Choose a provider and model from the cloud menu, type or paste your prompt, and press **⌘ Return**. Try a built-in writing, coding or research example to see the flow. This version starts on OpenCode Go with DeepSeek V4.1 Flash at High, even if you used a different provider before upgrading. Use the model and reasoning menus to change the writer manually. Later launches restore your selections. Opening the cloud menu refreshes the current provider’s model list in the background. Browsing another provider fetches its list immediately. Click a model to switch. The status bar shows which provider will receive the next rewrite.
 
 - **Copy** copies the rewrite without its outer fence or explanation. If a model responds with a question or unrecognized format, check the full **Model response** before copying it.
 - **Use as input** puts a rewrite in the editor. **⌘ N** starts a fresh draft.
@@ -18,7 +18,7 @@ Launch **Loop My Prompt** from Applications. Choose a provider and model from th
 
 ## Reasoning
 
-Open **Reasoning** beside the model picker. The app checks the selected provider when you choose a model or refresh the model list. Use the refresh button in **Reasoning** to check again without switching models. Choosing **Default** or a row marked **Default** removes your override. Other choices are saved per provider and model, then validated against the latest settings before reuse. The same choice applies to rewrites and repairs. Background improvements always use OpenCode Go with DeepSeek V4.1 Flash at Max. History shows the setting used when the rewrite started.
+Open **Reasoning** beside the model picker. The app checks the selected provider when you choose a model or refresh the model list. Use the refresh button in **Reasoning** to check again without switching models. Choosing **Default** or a row marked **Default** removes your override. Other choices are saved per provider and model, then validated against the latest settings before reuse. The same choice applies to rewrites and repairs. Background improvements always use OpenCode Go with DeepSeek V4.1 Flash at High. History shows the setting used when the rewrite started.
 
 Ollama reports [thinking controls](https://docs.ollama.com/capabilities/thinking) through its model details. [OpenCode Go and Zen](https://opencode.ai/docs/console/api/models) report reasoning capabilities in the catalog. For example, a model advertising `low`, `high` and `max` offers those three levels plus the provider default when the default is unspecified.
 
@@ -26,7 +26,7 @@ Some catalogs only report names, aliases or a reasoning flag. For these, the app
 
 ## Intelligence and review
 
-**Thorough** is the initial setting. It sends the submitted text and completed draft, including relevant explanation bullets, to TypeSafe Jev through OpenRouter. Choose **Model only** before submitting to keep Jev off for rewrites, reviews and edits. The app remembers this choice on this Mac. Automatic improvements use separate OpenCode Go calls in every mode, including Model only.
+**Thorough** is the initial setting. It sends the submitted text and completed draft, including relevant explanation bullets, to TypeSafe Jev 1.14 through OpenCode Go. Choose **Model only** before submitting to keep Jev off for rewrites, reviews and edits. The app remembers this choice on this Mac. Automatic improvements use separate OpenCode Go calls in every mode, including Model only.
 
 | Intelligence | Maximum drafts | Maximum Jev questions for one fresh rewrite |
 | --- | ---: | ---: |
@@ -36,7 +36,7 @@ Some catalogs only report names, aliases or a reasoning flag. For these, the app
 | Deep | 2 | 252 |
 | Maximum | 3 | 556 |
 
-Question counts depend on prompt and draft length. Jev answers groups of questions per request. Manual rechecks, edits and automatic improvements use separate budgets. Charges can apply at both services. Review lists reported OpenRouter costs for successful checks. Failed, cancelled or partly completed calls can also incur charges. Model provider usage is separate.
+Question counts depend on prompt and draft length. Jev answers groups of questions per request. Manual rechecks, edits and automatic improvements use separate budgets. Review shows the cost reported by OpenCode Go for successful Jev calls. A reported cost of zero can still consume plan allowance. Failed, cancelled or partly completed calls can also incur charges. Model provider usage is separate.
 
 1. Select a phrase in the source and click **Lock**. Exact locks are supplied to the writer, checked locally and used to prioritize the review. Edit locks in the same menu or under **Requirements**. They are checks, not a guarantee that the writer complies.
 2. Copy a completed first draft immediately, or open **Review** when checking finishes. Esc stops remaining work and keeps a completed draft. A plain response, including a clarification or refusal, is left alone.
@@ -48,7 +48,7 @@ The app sends your entire prompt without a local byte cap. The selected provider
 
 ## Automatic improvements
 
-The first successful rewrite starts a background check. A subsequent rewrite starts another check once five rewrites have accumulated and an hour has passed since the last start. A check can use up to **17 OpenCode Go calls** at DeepSeek V4.1 Flash Max. Usage may incur charges. There is no fallback model. You can continue writing during a check. Quitting the app stops unfinished work. A timeout, unavailable key or incomplete check leaves the active rule unchanged.
+The first successful rewrite starts a background check. A subsequent rewrite starts another check once five rewrites have accumulated and an hour has passed since the last start. A check can use up to **17 OpenCode Go calls** at DeepSeek V4.1 Flash High. Usage may incur charges. There is no fallback model. You can continue writing during a check. Quitting the app stops unfinished work. A timeout, unavailable key or incomplete check leaves the active rule unchanged.
 
 Open **Improvements** to see the current rule and earlier changes. Each entry includes a date, the change, its rationale and expandable test evidence. **All checks** includes inconclusive results and interruptions. **How it works** shows recent counts. Rules that qualify apply automatically to future rewrites across providers. Each new rule replaces the previous automatic rule. The app preserves older per-model rules if the original Lab was enabled.
 
@@ -76,7 +76,7 @@ Activate an API key in KeyDeck, click **Sync Env**, then refresh the provider in
 
 Ollama uses [tags](https://docs.ollama.com/api/tags) and [chat](https://docs.ollama.com/api/chat). The other providers use their own model lists and streaming Chat Completions endpoints. OpenCode Go and Zen use separate keys and [inference routes](https://opencode.ai/docs/console/api/inference/). OpenCode receives a random routing ID for the app session. Z.ai uses the [Coding Plan endpoint](https://docs.z.ai/devpack/notice/api-key-management). Use a Meta Model API key for Meta and an inference key for Zen. Usage-only sign-ins in KeyDeck cannot generate text. Model access and charges depend on the selected account.
 
-An internet connection and available account usage are required. Fresh rewrites send the supplied prompt, chosen model, embedded instructions, locks and active writing guidance. A requested repair sends the current draft, passage and finding. The OpenRouter client reads OPENROUTER_API_KEY from the private KeyDeck export or inherited environment. Its sole operation posts decisions for typesafe/jev-1.14. It masks common secret patterns and email addresses in review payloads on a best-effort basis. The selected model provider receives the original text. Keep sensitive material out of prompts. Neither provider receives the other service’s credentials. The UI uses a private WebKit view and handles model text as text. The app saves the provider and model in `model.txt` and per-model reasoning overrides in `reasoning.json` under `~/Library/Application Support/Loop My Prompt/`. The same directory holds intelligence.json and the improvement history in lab.json. The app keeps prompt history in memory only. Clipboard copies follow macOS clipboard behavior.
+An internet connection and available account usage are required. Fresh rewrites send the supplied prompt, chosen model, embedded instructions, locks and active writing guidance. A requested repair sends the current draft, passage and finding. All Jev calls use the OpenCode Go key and the [System One API](https://opencode.ai/docs/console/api/inference/) at `https://opencode.ai/inference/go/systemone/v1/systemone` with `jev-1.14`. Switching writers does not change the reviewer. If Go is unavailable, the app keeps the draft with local checks and reports the problem. The review client never falls back to another provider. It masks common secret patterns and email addresses in review payloads on a best-effort basis. The selected model provider receives the original text. Keep sensitive material out of prompts. Neither provider receives the other service’s credentials. The UI uses a private WebKit view and handles model text as text. The app saves the provider and model in `writer.txt` and per-model reasoning overrides in `writer-reasoning.json` under `~/Library/Application Support/Loop My Prompt/`. The same directory holds intelligence.json and the improvement history in lab.json. The app keeps prompt history in memory only. Clipboard copies follow macOS clipboard behavior.
 
 ## Build and test
 
@@ -104,14 +104,15 @@ node tests/review.cjs
 node tests/screens.cjs
 ```
 
-The optional tests below use active accounts and consume usage. The native smoke test uses a hidden macOS window and checks a live rewrite, explanation and Jev review. Set `LOOP_SMOKE_LONG=1` with `LOOP_SMOKE=1` to test a 16,468-word synthetic input on OpenCode Go with DeepSeek V4.1 Flash, Low reasoning and Maximum review. The evaluation tests use synthetic examples. The live Lab test generates new cases and leaves the local improvement history alone. Live model responses vary.
+The optional tests below use active accounts and consume usage. The native smoke test uses a hidden macOS window and checks a live rewrite, explanation and Jev review. Set `LOOP_SMOKE_LONG=1` with `LOOP_SMOKE=1` to test a 16,468-word synthetic input on OpenCode Go with DeepSeek V4.1 Flash, High reasoning and Maximum review. The evaluation tests use synthetic examples. The live Lab test generates new cases and leaves the local improvement history alone. Live model responses vary.
 
 ```sh
 cargo test --locked --release live_rewrite -- --ignored --nocapture
-LOOP_TEST_MODEL='groq::openai/gpt-oss-20b' cargo test --locked --release live_rewrite -- --ignored
 LOOP_SMOKE=1 cargo run --locked --release --features smoke
 cargo test --locked --release -- --ignored --test-threads=1 --nocapture
 ```
+
+See the [Magpie benchmark](docs/magpie.md) for the pinned 300,000-prompt offline test and opt-in live DeepSeek and Jev evaluation.
 
 ## Source
 

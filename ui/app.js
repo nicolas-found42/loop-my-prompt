@@ -829,9 +829,12 @@ const usageText = (u, n) =>
   u.questions +
   " Jev questions in " +
   u.requests +
-  " requests · $" +
-  u.cost.toFixed(6) +
-  " for completed Jev checks";
+  " requests" +
+  (u.requests
+    ? " · OpenCode Go reported $" +
+      u.cost.toFixed(6) +
+      (u.cost === 0 ? " (plan usage may apply)" : "")
+    : "");
 function record(event, rec = current) {
   if (rec?.model) send("lab", { event });
 }
@@ -840,7 +843,7 @@ function reviewControls() {
   $("privacy").textContent =
     $("mode").value === "off"
       ? "Only " + providerName() + " receives the prompt"
-      : "Prompt + drafts to Jev via OpenRouter";
+      : "Prompt + drafts to Jev via OpenCode Go";
   $("lock").hidden = !value().trim();
   $("lock").querySelector("span").textContent = locks.length
     ? "Locks (" + locks.length + ")"
@@ -907,7 +910,7 @@ $("privacy").onclick = () => {
   sheet("Intelligence");
   para(
     providerName() +
-      " receives the prompt when you rewrite. With Jev enabled, OpenRouter also receives submitted text, drafts and explanation excerpts for TypeSafe Jev 1.14. Common sensitive patterns are masked for review. Leave private data out.",
+      " receives the prompt when you rewrite. With Jev enabled, OpenCode Go also receives submitted text, drafts and explanation excerpts for TypeSafe Jev 1.14. Common sensitive patterns are masked for review. Leave private data out.",
   );
   for (const [name, text] of [
     [$("mode").options[0].textContent, "One rewrite and local checks. No Jev."],
@@ -1421,7 +1424,7 @@ function openLab(tab = "Applied") {
       }
     }
   }
-  add(actions, "small", "OpenCode Go · DeepSeek V4.1 Flash · Max");
+  add(actions, "small", "OpenCode Go · DeepSeek V4.1 Flash · High");
   add(actions, "small", "Up to 17 calls per check. Charges may apply.");
 }
 $("lab").onclick = () => openLab();

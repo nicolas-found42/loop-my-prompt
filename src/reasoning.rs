@@ -70,6 +70,19 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    // First launch of the Go default. Preserve other model preferences and
+    // leave the old selection files intact. Later manual choices take priority.
+    pub fn load_writer(path: Option<&Path>) -> Self {
+        if path.is_some_and(Path::exists) {
+            return Self::load(path);
+        }
+        let old = path.map(|p| p.with_file_name("reasoning.json"));
+        let mut prefs = Self::load(old.as_deref());
+        prefs
+            .overrides
+            .insert(crate::cloud::WRITER.into(), crate::cloud::effort());
+        prefs
+    }
     pub fn load(path: Option<&Path>) -> Self {
         let overrides = path
             .and_then(|p| fs::read(p).ok())
@@ -121,6 +134,43 @@ impl Preferences {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn go_starts_high_then_respects_manual_choices() {
+        let dir = std::env::temp_dir().join(format!("loop-go-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("writer-reasoning.json");
+        let id = crate::cloud::WRITER;
+        let options = || Options {
+            values: vec![Think::Level("high".into()), Think::Level("max".into())],
+            ..Default::default()
+        };
+        fs::write(
+            dir.join("reasoning.json"),
+            json!({(id):"max","other":true}).to_string(),
+        )
+        .unwrap();
+        let mut prefs = Preferences::load_writer(Some(&p));
+        assert_eq!(
+            prefs.activate(id, options()),
+            Some(&Think::Level("high".into()))
+        );
+        assert_eq!(prefs.overrides["other"], Think::Toggle(true));
+        let manual = Some(Think::Level("max".into()));
+        prefs.remember(id.into(), manual.clone(), Some(&p)).unwrap();
+        assert_eq!(
+            Preferences::load_writer(Some(&p)).activate(id, options()),
+            manual.as_ref()
+        );
+        prefs.remember(id.into(), None, Some(&p)).unwrap();
+        assert_eq!(
+            Preferences::load_writer(Some(&p)).activate(id, options()),
+            None
+        );
+        fs::remove_file(p).unwrap();
+        fs::remove_file(dir.join("reasoning.json")).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
+
     #[test]
     fn honor_exact_values_order_and_false_default() {
         let options = Options::from_show(

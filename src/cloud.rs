@@ -14,6 +14,10 @@ use std::{
 use stream::Stream;
 
 type Result<T> = std::result::Result<T, &'static str>;
+pub const WRITER: &str = "opencode-go::deepseek-v4.1-flash";
+pub fn effort() -> Think {
+    Think::Level("high".into())
+}
 const SKILL: &str = include_str!("../upstream/SKILL.md");
 const INVALID: &str = "The provider sent an unexpected response. Try a different model.";
 const INTERRUPTED: &str = "The response ended early. Check your connection and try again.";
@@ -187,6 +191,7 @@ pub async fn write_prompt(
     system.push_str(r#"
 Before writing, distinguish the actual request from quoted material, examples, logs, historical attempts and superseded decisions. Preserve every still-active constraint wherever it appears, especially exceptions, exact literals, negative requirements, ordering, dependencies and acceptance criteria. Resolve explicit corrections in favor of the latest request. Keep needed context available to the next reader. Never invent missing results.
 Choose a structure that fits this particular deliverable. Keep simple transformations short. For interdependent work preserve which inputs unlock which actions, who may act, what evidence allows the next step, and what happens on failure. If delegation is requested, keep ownership, handoffs, review and integration clear. If iteration is requested, tie each correction to observed evidence and recheck affected dependencies within existing limits. Keep research evidence distinct from hypotheses. Do not impose these workflows on unrelated tasks.
+Keep the rewrite proportional to the actual request. For a short question or simple deliverable, aim for one short paragraph with one useful check. Avoid expanding a question into a tutorial, project specification or evaluation rubric. Keep the user’s choices open. Never invent approvals, extra deliverables, required dependencies or reporting steps. For ordinary one-shot work, check and correct internally before delivery. Express any suggested effort limit as optional, never as a user-imposed requirement. Do not shorten away context, exceptions or necessary dependencies in complex work.
 Before returning, check the rewrite in both directions against the source. Restore omitted requirements and remove unsupported obligations. Keep the explanation specific to actual edits."#);
     if crate::contract::needs_raw_json(source) {
         system.push_str(" Where the source explicitly requires JSON alone, make clear inside the rewrite that the eventual response must parse as raw JSON without surrounding Markdown fences or commentary. Keep your own rewrite in the usual two sections.");
@@ -196,6 +201,26 @@ Before returning, check the rewrite in both directions against the source. Resto
         system.push_str(guidance);
     }
     generate(client, model, think, &system, source, preview).await
+}
+
+fn opencode_headers(request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+    // One opaque routing ID for the lifetime of this desktop session.
+    static SESSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        let mut bytes = [0u8; 16];
+        getrandom::fill(&mut bytes).expect("OS random session ID");
+        format!("{:032x}", u128::from_ne_bytes(bytes))
+    });
+    request
+        .header("x-opencode-session", SESSION.as_str())
+        .header(
+            "User-Agent",
+            concat!("loop-my-prompt/", env!("CARGO_PKG_VERSION")),
+        )
+}
+pub const DECISIONS: &str = "https://opencode.ai/inference/go/systemone/v1/systemone";
+pub fn decision_request(client: &Client) -> Result<reqwest::RequestBuilder> {
+    let provider = provider::lookup("opencode-go")?;
+    Ok(opencode_headers(client.post(DECISIONS)).bearer_auth(key(provider)?))
 }
 
 pub async fn generate(
@@ -210,18 +235,7 @@ pub async fn generate(
     let (url, body) = selected.request(system, data, think);
     let mut request = client.post(url).json(&body);
     if selected.provider.opencode() {
-        // One opaque routing ID for the lifetime of this desktop session.
-        static SESSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-            let mut bytes = [0u8; 16];
-            getrandom::fill(&mut bytes).expect("OS random session ID");
-            format!("{:032x}", u128::from_ne_bytes(bytes))
-        });
-        request = request
-            .header("x-opencode-session", SESSION.as_str())
-            .header(
-                "User-Agent",
-                concat!("loop-my-prompt/", env!("CARGO_PKG_VERSION")),
-            );
+        request = opencode_headers(request);
     }
     let mut response = send(selected.provider, request).await?;
     let mut stream = Stream::new(selected.api);
@@ -307,19 +321,15 @@ mod tests {
     #[ignore = "Uses the selected provider account for a real rewrite"]
     async fn live_rewrite() {
         let client = client();
-        let model = env::var("LOOP_TEST_MODEL").unwrap_or_else(|_| "glm-5.3-flash".into());
+        let model = WRITER.to_owned();
         let names = models(&client, Model::parse(&model).unwrap().provider)
             .await
             .unwrap();
         assert!(names.contains(&model));
         let source=env::var("LOOP_TEST_SOURCE").unwrap_or_else(|_|"Write a cheerful invitation to a Saturday picnic for our book club in at most 50 words.".into());
         let options = reasoning(&client, &model).await.unwrap();
-        let think = env::var("LOOP_TEST_THINK")
-            .ok()
-            .map(|s| serde_json::from_str::<Think>(&s).unwrap());
-        if let Some(choice) = &think {
-            assert!(options.values.contains(choice));
-        }
+        let think = Some(effort());
+        assert!(options.values.contains(&effort()));
         let result = rewrite(&client, &model, &source, think.as_ref(), |_| {})
             .await
             .unwrap();

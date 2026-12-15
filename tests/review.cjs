@@ -247,7 +247,7 @@ const read = (f) => fs.readFileSync(path.join(__dirname, "../ui", f), "utf8");
     assert.doesNotMatch(await page.textContent("#content"), /timed out/);
     assert.match(
       await page.textContent("#actions"),
-      /DeepSeek V4.1 Flash · Max/,
+      /DeepSeek V4.1 Flash · High/,
     );
     assert.equal(
       await page.locator("#actions button,#content button").count(),

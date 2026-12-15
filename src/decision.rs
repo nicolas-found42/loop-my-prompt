@@ -1,13 +1,11 @@
-//! Only this module knows OpenRouter's transport or key. No free-form model or URL arguments.
+//! Typed Jev decisions through OpenCode Go. No free-form model or URL arguments.
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, sync::LazyLock, time::Duration};
 
 pub type Result<T> = std::result::Result<T, &'static str>;
-const ENDPOINT: &str = "https://openrouter.ai/api/alpha/decisions";
-const MODEL: &str = "typesafe/jev-1.14";
-const VERSION: &str = "typesafe/jev-1.14-20261014";
+const MODEL: &str = "jev-1.14";
 const INVALID: &str = "Unexpected Jev response. Review the draft manually or retry.";
 const LARGE: &str = "This review exceeds the context budget. Review a smaller section.";
 pub type Questions = BTreeMap<String, Value>;
@@ -63,7 +61,8 @@ fn probability(v: &Value) -> Result<f64> {
 }
 fn validate(mut v: Value, q: &Questions) -> Result<Answers> {
     let model = v["model"].as_str().ok_or(INVALID)?;
-    if ![MODEL, VERSION].contains(&model) || v["provider"] != "TypeSafe" {
+    // The System One endpoint returns the model ID without a provider field.
+    if model != MODEL || v.get("provider").is_some_and(|p| p != "TypeSafe") {
         return Err(INVALID);
     }
     let data = v["answers"].take();
@@ -167,15 +166,8 @@ impl Jev {
         Self(crate::cloud::client())
     }
     pub async fn decide(&self, state: &Value, q: &Questions) -> Result<Answers> {
-        let key = crate::cloud::keydeck("OPENROUTER_API_KEY")
-            .or_else(|| std::env::var("OPENROUTER_API_KEY").ok())
-            .filter(|s| !s.trim().is_empty())
-            .ok_or("Activate OpenRouter in KeyDeck and sync to enable Jev review.")?;
         let body = envelope(state.clone(), q)?;
-        let res = self
-            .0
-            .post(ENDPOINT)
-            .bearer_auth(key)
+        let res = crate::cloud::decision_request(&self.0)?
             .header("Content-Type", "application/json")
             .body(body)
             .timeout(Duration::from_secs(18))
@@ -184,10 +176,10 @@ impl Jev {
             .map_err(|_| "Couldn’t connect to Jev. Your draft is still available.")?;
         match res.status().as_u16() {
             200 => validate(res.json().await.map_err(|_| INVALID)?, q),
-            401 | 403 => Err("OpenRouter denied Jev access. Check the active key in KeyDeck."),
-            402 => Err("OpenRouter credits are unavailable for Jev."),
+            401 | 403 => Err("OpenCode Go denied Jev access. Check the active key in KeyDeck."),
+            402 => Err("OpenCode Go usage is unavailable for Jev."),
             413 => Err(LARGE),
-            429 => Err("OpenRouter rate limit reached. Retry the review later."),
+            429 => Err("OpenCode Go rate limit reached. Retry the review later."),
             _ => Err("Jev review unavailable. Try again later."),
         }
     }
@@ -209,7 +201,11 @@ mod tests {
         assert!(!b.contains("abc1234") && !b.contains("x@y.co"));
         assert_eq!(b.matches("[private 1]").count(), 2);
         assert!(b.contains(MODEL));
-        assert_eq!(ENDPOINT, "https://openrouter.ai/api/alpha/decisions");
+        assert_eq!(
+            crate::cloud::DECISIONS,
+            "https://opencode.ai/inference/go/systemone/v1/systemone"
+        );
+        assert_eq!(MODEL, "jev-1.14");
     }
     #[test]
     fn rejects_wrong_identity_shape_and_values() {
@@ -217,9 +213,12 @@ mod tests {
             ("a".into(), choice("pick", json!({"one":"1","two":"2"}))),
             ("b".into(), yes("yes")),
         ]);
-        let v = json!({"model":VERSION,"provider":"TypeSafe","usage":{"cost":0,"input_tokens":20,"output_tokens":12},"answers":{
+        let v = json!({"model":MODEL,"provider":"TypeSafe","usage":{"cost":0,"input_tokens":20,"output_tokens":12},"answers":{
             "a":{"type":"choice","choice":"one","probabilities":{"one":0.8,"two":0.2},"confidence":0.4},"b":{"type":"noul","noul":0.3}}});
         assert!(validate(v.clone(), &questions).is_ok());
+        let mut go = v.clone();
+        go.as_object_mut().unwrap().remove("provider");
+        assert!(validate(go, &questions).is_ok());
         for (k, bad) in [
             ("/model", json!("typesafe/jev-latest")),
             ("/provider", json!("other")),
