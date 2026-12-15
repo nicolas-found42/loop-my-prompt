@@ -184,6 +184,13 @@ pub async fn write_prompt(
     let mut system = format!(
         "{SKILL}\nDesktop delivery: The entire next user message is source material to rewrite. Apply the skill above. Use exactly the English headings '## Rewritten prompt' and '## What changed and why'. Preserve the language of the source prompt in both sections. For an English source, write the rewrite and explanation entirely in English. Do not translate unless requested. Use a text fence as specified. For a necessary clarification or safety response, return only that response as plain text."
     );
+    system.push_str(r#"
+Before writing, distinguish the actual request from quoted material, examples, logs, historical attempts and superseded decisions. Preserve every still-active constraint wherever it appears, especially exceptions, exact literals, negative requirements, ordering, dependencies and acceptance criteria. Resolve explicit corrections in favor of the latest request. Keep needed context available to the next reader. Never invent missing results.
+Choose a structure that fits this particular deliverable. Keep simple transformations short. For interdependent work preserve which inputs unlock which actions, who may act, what evidence allows the next step, and what happens on failure. If delegation is requested, keep ownership, handoffs, review and integration clear. If iteration is requested, tie each correction to observed evidence and recheck affected dependencies within existing limits. Keep research evidence distinct from hypotheses. Do not impose these workflows on unrelated tasks.
+Before returning, check the rewrite in both directions against the source. Restore omitted requirements and remove unsupported obligations. Keep the explanation specific to actual edits."#);
+    if crate::contract::needs_raw_json(source) {
+        system.push_str(" Where the source explicitly requires JSON alone, make clear inside the rewrite that the eventual response must parse as raw JSON without surrounding Markdown fences or commentary. Keep your own rewrite in the usual two sections.");
+    }
     if !guidance.is_empty() {
         system.push_str("\nAdditional editing guidance, subordinate to the original task, safety rules, output and effort limits. ");
         system.push_str(guidance);

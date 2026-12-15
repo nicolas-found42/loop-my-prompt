@@ -190,7 +190,6 @@ function controls() {
     "new",
     "history",
     "model",
-    "lab",
     "mode",
     "reuse",
     "lock",
@@ -620,32 +619,43 @@ window.receive = (msg) => {
       $("mode").value = msg.mode;
       reviewControls();
       break;
-    case "lab":
-      labState = msg.state;
-      trial = msg.pending ?? null;
-      if (
-        $("sheet").open &&
-        !running?.trial &&
-        (screenName === "Lab" || screenName.startsWith("Erase"))
-      )
-        openLab();
+    case "labProgress":
+      if (labState.in_flight) {
+        labProgress = msg.message;
+        if ($("labProgress")) $("labProgress").textContent = labProgress;
+      }
       break;
-    case "evaluated":
-      trial = msg.trial;
-      running = null;
-      controls();
-      openLab();
+    case "lab": {
+      labState = msg.state || {};
+      labError = msg.error;
+      const runningCheck = !!labState.in_flight;
+      if (!runningCheck) labProgress = "";
+      $("lab").classList.toggle("checking", runningCheck);
+      $("lab").title =
+        labError ||
+        (runningCheck
+          ? "Testing a writing improvement in the background"
+          : "View automatic writing improvements");
+      if ($("sheet").open && screenName === "Improvements") {
+        const scroll = content.scrollTop;
+        const expanded = new Set(
+          [...content.querySelectorAll("details[open]")].map(
+            (d) => d.dataset.at,
+          ),
+        );
+        openLab($("sheet").dataset.tab);
+        for (const d of content.querySelectorAll("details"))
+          d.open = expanded.has(d.dataset.at);
+        content.scrollTop = scroll;
+      }
       break;
+    }
     case "draft":
       render({ ...running, ...msg.draft, hash: msg.hash });
       break;
     case "phase":
-      if (running.trial)
-        $("progress").textContent = "Testing " + msg.message + "…";
-      else {
-        running.phase = msg.message;
-        reviewControls();
-      }
+      running.phase = msg.message;
+      reviewControls();
       break;
     case "providers": {
       const initial = catalogs.get(activeProvider);
@@ -730,12 +740,6 @@ window.receive = (msg) => {
       finishReview(msg.result);
       break;
     case "failed":
-      if (running?.trial) {
-        running = null;
-        controls();
-        openLab(msg.error);
-        return;
-      }
       running = null;
       if (current) {
         render(current);
@@ -763,8 +767,9 @@ window.receive = (msg) => {
 };
 
 let locks = [],
-  labState = { enabled: false },
-  trial = null,
+  labState = {},
+  labError,
+  labProgress = "",
   screenName = "";
 const content = $("content"),
   actions = $("actions");
@@ -815,11 +820,7 @@ function sheet(name) {
   for (const el of [content, actions, $("tabs")]) el.replaceChildren();
   content.scrollTop = 0;
   if (!$("sheet").open) $("sheet").showModal();
-  $("closeSheet").disabled = !!running?.trial;
 }
-$("sheet").oncancel = (e) => {
-  if (running?.trial) e.preventDefault();
-};
 const usageText = (u, n) =>
   n +
   " " +
@@ -832,10 +833,7 @@ const usageText = (u, n) =>
   u.cost.toFixed(6) +
   " for completed Jev checks";
 function record(event, rec = current) {
-  if (labState.enabled && rec?.model)
-    send("lab", {
-      command: { record: { model: rec.model, think: rec.think, event } },
-    });
+  if (rec?.model) send("lab", { event });
 }
 function reviewControls() {
   $("modeName").textContent = $("mode").selectedOptions[0].textContent;
@@ -920,7 +918,7 @@ $("privacy").onclick = () => {
   ])
     row(name, text);
   para(
-    "Cloud usage may incur charges. You choose when to preview a repair. An edit can trigger a fresh review of both versions. Changing this setting affects the next request.",
+    "Automatic improvements send aggregate counts and synthetic tests to OpenCode Go, even in Model only. Cloud usage may incur charges. You choose when to preview a repair. An edit can trigger a fresh review of both versions. Changing this setting affects the next request.",
   );
   action("Done", closeSheet, true);
 };
@@ -1033,7 +1031,13 @@ function finishReview(o) {
           value() !== req.source
         )
           return;
-        record(e.op === "manual" ? "edited" : "kept", next);
+        if (e.op === "manual") {
+          record("edited", next);
+          const delta = next.prompt.length - old.prompt.length;
+          if (delta) record(delta > 0 ? "expanded" : "shortened", next);
+          if (next.prompt.split("\n").length !== old.prompt.split("\n").length)
+            record("restructured", next);
+        } else record("kept", next);
         remember(next);
         render(next);
         closeSheet();
@@ -1282,96 +1286,143 @@ function openReview(tab = "Findings") {
   action("Recheck", () => edit("recheck"), true);
 }
 $("inspect").onclick = $("summary").onclick = () => openReview();
-const labCommand = (command) => send("lab", { command });
-function openLab(error) {
-  sheet("Lab");
-  const key =
-    model +
-    " · " +
-    (override === null || override === undefined
-      ? "default"
-      : levelNameForLab(override));
-  if (typeof error === "string") para(error, content, "warn");
-  const intro = add(content, "div", "", "labIntro");
-  title("Personal writing rules", intro);
-  para(
-    "Lab saves action counts and approved rules on this Mac for each model and reasoning setting. Turn it off to pause both. Your prompts stay out of experiments.",
-    intro,
-  );
-  button(
-    intro,
-    labState.enabled ? "Disable lab" : "Enable lab",
-    () => labCommand({ enable: !labState.enabled }),
-    "control chosen",
-  );
-  if (
-    Object.keys(labState.counts || {}).length ||
-    Object.keys(labState.versions || {}).length
-  )
-    button(content, "Erase lab data", () => {
-      sheet("Erase local lab data?");
-      para("Remove all saved counts and approved rules for every model.");
-      action("Cancel", () => openLab());
-      action("Erase", () => labCommand("reset"), true);
-    });
-  if (!labState.enabled) {
-    action("Done", closeSheet);
-    return;
-  }
-  const rules = labState.versions[key] || [];
-  title(model ? modelLabel(model) + key.slice(model.length) : "Choose a model");
-  para(
-    Object.entries(labState.counts[key] || {})
-      .map(([e, n]) => n + " " + e)
-      .join(" · ") || "No saved actions for this setting yet.",
-  );
-  if (rules.length) {
-    quote(content, "Active rule · Version " + rules.length, rules.at(-1));
-    button(content, "Roll back one version", () =>
-      labCommand({ rollback: { model, think: override } }),
+function openLab(tab = "Applied") {
+  sheet("Improvements");
+  $("sheet").dataset.tab = tab;
+  const history = (labState.history || []).slice().reverse();
+  const changes = history.filter((entry) => entry.applied);
+  for (const label of ["Applied", "All checks", "How it works"]) {
+    const b = button(
+      $("tabs"),
+      label,
+      () => openLab(label),
+      tab === label ? "chosen" : "subtle",
     );
+    if (tab === label) b.setAttribute("aria-current", "page");
   }
-  title("Test a writing rule");
-  para(
-    providerName() +
-      " uses these counts and your active rule to propose a change. Jev compares both versions on two fixed examples, then on two held-out examples if both pass.",
-  );
-  add(actions, "small", "Up to 9 generations plus Jev charges via OpenRouter.");
-  if (trial?.key === key) {
-    quote(
-      content,
-      trial.passed ? "Eligible for approval" : "Proposal declined",
-      trial.rule,
+  if (labError) {
+    para(labError, content, "warn");
+    if (!labState.history && tab !== "How it works") return;
+  }
+  if (tab === "How it works") {
+    title("Automatic checks");
+    para(
+      "The first completed rewrite starts a check. Later checks need five more rewrites and at least one hour since the last start. Rewrites stay available while checks run.",
     );
-    for (const r of trial.rows)
-      row(
-        r.stage + " · " + r.name,
-        r.verdict + " · " + r.before + " → " + r.after + " blocking flags",
+    title("What changes");
+    para(
+      "DeepSeek tests a new writing rule on fresh examples and a 32-stage agent plan. It compares rewrites in both orders and runs the plan as a text exercise. The app checks the exact result. A rule must improve at least one test and pass every other test. It then applies to future rewrites across all models.",
+    );
+    title("What leaves this Mac");
+    para(
+      "OpenCode Go receives aggregate counts, recent rules and test results, and synthetic examples. Your prompts, drafts and edits stay out of these checks. Your chosen rewrite provider receives the active rule with your prompt.",
+    );
+    title("Recent activity");
+    const signals = labState.recent || {};
+    row("Rewrites", String(signals.rewrites || 0));
+    for (const [key, count] of Object.entries(signals.actions || {}))
+      row(key[0].toUpperCase() + key.slice(1), String(count));
+  } else {
+    const entries = tab === "Applied" ? changes : history;
+    const intro = add(content, "div", "", "labIntro");
+    title(
+      labState.in_flight
+        ? labProgress || "Testing a new rule…"
+        : changes.length
+          ? "Automatic improvements are on"
+          : "Learning from your rewrites",
+      intro,
+    );
+    if (labState.in_flight) {
+      const heading = intro.querySelector("h3");
+      heading.id = "labProgress";
+      heading.setAttribute("role", "status");
+    }
+    para(
+      labState.in_flight
+        ? "Keep the app open until checks finish. You can continue rewriting."
+        : "Rules that pass every check apply automatically across all models.",
+      intro,
+    );
+    if (!entries.length && !labState.in_flight) {
+      title(tab === "Applied" ? "No changes yet" : "No completed checks yet");
+      para(
+        history.length
+          ? "See All checks for the test results."
+          : "The first completed rewrite starts a background check. Each change will appear here with its reason.",
       );
-    add(content, "small", usageText(trial.usage, trial.writes));
-    if (trial.passed) action("Adopt rule", () => labCommand("adopt"), true);
-  }
-  action(
-    "Run experiment",
-    () => {
-      running = { id: ++sequence, trial: true };
-      controls();
-      sheet("Lab");
-      para("Proposing a rule…").id = "progress";
-      action("Stop", () => {
-        send("cancel");
-        running = null;
-        trial = null;
-        controls();
-        openLab();
+    }
+    const previousRules = new Map();
+    let prior = "Built-in rewrite guidance only.";
+    for (const entry of labState.history || []) {
+      previousRules.set(entry, prior);
+      if (entry.applied) prior = entry.rule;
+    }
+    for (const entry of entries) {
+      const article = add(content, "article", "", "improvement");
+      const status = entry.applied
+        ? entry === changes[0]
+          ? "Active"
+          : "Applied"
+        : entry.tests.length
+          ? "Unchanged"
+          : "Check interrupted";
+      const date = new Date(entry.at * 1000).toLocaleString(undefined, {
+        dateStyle: "medium",
+        timeStyle: "short",
       });
-      send("trial", { id: running.id, model, think: override });
-    },
-    !trial?.passed,
-  ).disabled = !model || loadingReasoning;
-}
-function levelNameForLab(v) {
-  return typeof v === "boolean" ? (v ? "on" : "off") : v;
+      add(
+        article,
+        "small",
+        status + " · " + date,
+        entry.applied ? "applied" : "",
+      );
+      if (entry.rule) add(article, "strong", entry.rule);
+      para(entry.why, article);
+      if (!entry.tests.length) continue;
+      const details = add(article, "details", "");
+      details.dataset.at = entry.at;
+      const wins = entry.tests.filter(
+        (test) => test.verdict === "Better",
+      ).length;
+      add(
+        details,
+        "summary",
+        wins + " of " + entry.tests.length + " tests improved · View evidence",
+      );
+      if (!entry.applied) {
+        const failed = entry.tests.find(
+          (t) => t.verdict !== "Better" && t.verdict !== "Tie",
+        );
+        const reason = failed
+          ? failed.name + " · " + failed.verdict
+          : "No test improved.";
+        details.before(node("p", "Kept the previous rule. " + reason, "warn"));
+      }
+      quote(details, "Previous guidance", previousRules.get(entry));
+      if (entry.signals)
+        add(
+          details,
+          "small",
+          entry.signals.rewrites +
+            (entry.signals.rewrites === 1 ? " rewrite · " : " rewrites · ") +
+            entry.signals.blocking +
+            (entry.signals.blocking === 1
+              ? " blocking flag · "
+              : " blocking flags · ") +
+            entry.signals.locks +
+            (entry.signals.locks === 1
+              ? " locked passage"
+              : " locked passages"),
+        );
+      for (const test of entry.tests) {
+        row(test.name, test.verdict, details);
+        para(test.evidence, details);
+      }
+    }
+  }
+  add(actions, "small", "OpenCode Go · DeepSeek V4.1 Flash · Max");
+  add(actions, "small", "Up to 17 calls per check. Charges may apply.");
 }
 $("lab").onclick = () => openLab();
 controls();

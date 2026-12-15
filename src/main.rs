@@ -46,12 +46,7 @@ enum Request {
     },
     Rewrite(Box<pipeline::Input>),
     Lab {
-        command: lab::Command,
-    },
-    Trial {
-        id: u64,
-        model: String,
-        think: Option<Think>,
+        event: lab::Action,
     },
     Cancel,
     Copy {
@@ -65,7 +60,8 @@ enum Request {
 enum EventData {
     Request(Request),
     Reply(Value),
-    Evaluated(u64, Box<decision::Result<lab::Trial>>),
+    Observed(u64, lab::Batch),
+    Evaluated(decision::Result<lab::Outcome>),
     Options {
         model: String,
         revision: u64,
@@ -194,12 +190,11 @@ fn main() {
         client,
         job: None,
         lab: if smoke {
-            lab::State::default()
+            Ok(lab::State::default())
         } else {
             lab::State::load()
         },
-        pending: None,
-        trial_id: None,
+        active: None,
         preferences: Preferences::load(preference_path().as_deref()),
         proxy: event_loop.create_proxy(),
     };
@@ -273,18 +268,20 @@ fn main() {
                     }
                 }
             }
-            Event::UserEvent(EventData::Evaluated(id, result)) => {
-                if backend.trial_id != Some(id) {
-                    return;
+            Event::UserEvent(EventData::Observed(id, batch)) => {
+                if !smoke && backend.active == Some(id) {
+                    backend.active = None;
+                    backend.update_lab(|s| s.observe(batch, lab::now()), emit);
                 }
-                backend.trial_id = None;
-                match *result {
-                    Ok(t) => {
-                        emit(json!({"kind":"evaluated","id":id,"trial":t}));
-                        backend.pending = Some(t);
-                    }
-                    Err(e) => emit(json!({"kind":"failed","id":id,"error":e})),
-                }
+            }
+            Event::UserEvent(EventData::Evaluated(result)) => {
+                backend.update_lab(
+                    |s| {
+                        s.finish(result, lab::now());
+                        false
+                    },
+                    emit,
+                );
             }
             Event::UserEvent(EventData::Reply(value)) => {
                 #[cfg(feature = "smoke")]
@@ -354,21 +351,64 @@ struct Backend {
     runtime: tokio::runtime::Runtime,
     client: reqwest::Client,
     preferences: Preferences,
-    lab: lab::State,
-    pending: Option<lab::Trial>,
-    trial_id: Option<u64>,
+    lab: decision::Result<lab::State>,
+    active: Option<u64>,
     job: Option<tokio::task::JoinHandle<()>>,
     proxy: tao::event_loop::EventLoopProxy<EventData>,
 }
 impl Backend {
+    fn show_lab(&self, emit: impl Fn(Value)) {
+        emit(match &self.lab {
+            Ok(state) => json!({"kind":"lab","state":state}),
+            Err(e) => json!({"kind":"lab","error":e}),
+        });
+    }
+    fn update_lab(&mut self, update: impl FnOnce(&mut lab::State) -> bool, emit: impl Fn(Value)) {
+        let Ok(state) = &mut self.lab else {
+            return self.show_lab(emit);
+        };
+        let mut next = state.clone();
+        let launch = update(&mut next);
+        let finishing = state.in_flight.is_some() && next.in_flight.is_none();
+        if let Err(e) = state.save(next) {
+            if finishing {
+                // Keep using the last committed rule even if a write fails.
+                state.finish(Err(e), lab::now());
+            }
+            emit(json!({"kind":"lab","error":e,"state":state}));
+            return;
+        }
+        if launch {
+            let batch = state.in_flight.clone().unwrap();
+            let baseline = state.current().to_owned();
+            let round = state.round();
+            let previous = state.previous_check();
+            let proxy = self.proxy.clone();
+            let client = self.client.clone();
+            // Deliberately separate from the cancellable foreground rewrite.
+            self.runtime.spawn(async move {
+                let result = tokio::time::timeout(
+                    std::time::Duration::from_secs(900),
+                    lab::experiment::run(&client, &batch, &baseline, round, previous, |message| {
+                        let _ = proxy.send_event(EventData::Reply(
+                            json!({"kind":"labProgress","message":message}),
+                        ));
+                    }),
+                )
+                .await
+                .unwrap_or(Err("The background check timed out."));
+                let _ = proxy.send_event(EventData::Evaluated(result));
+            });
+        }
+        self.show_lab(emit);
+    }
     fn handle(&mut self, command: Request, window: &tao::window::Window, emit: impl Fn(Value)) {
         let Backend {
             runtime,
             client,
             job,
             lab,
-            pending,
-            trial_id,
+            active,
             preferences,
             proxy,
         } = self;
@@ -415,7 +455,10 @@ impl Backend {
                         saved_mode()
                     };
                     emit(json!({"kind":"intensity","mode":mode}));
-                    emit(json!({"kind":"lab","state":lab}));
+                    match lab {
+                        Ok(s) => emit(json!({"kind":"lab","state":s})),
+                        Err(e) => emit(json!({"kind":"lab","error":e})),
+                    }
                     let provider = saved
                         .as_deref()
                         .and_then(|m| Model::parse(m).ok())
@@ -456,42 +499,13 @@ impl Backend {
                     emit(json!({"kind":"notice","text":"Couldn’t save the reasoning preference."}));
                 }
             }
-            Request::Lab { command } => {
-                let invalidate = !matches!(command, lab::Command::Record { .. });
-                if let Err(e) = lab.update(command, pending.as_ref()) {
-                    emit(json!({"kind":"notice","text":e}));
-                } else if invalidate {
-                    *pending = None;
-                    *trial_id = None;
-                }
-                emit(json!({"kind":"lab","state":lab,"pending":pending}));
-            }
-            Request::Trial { id, model, think } => {
-                if !lab.enabled
-                    || think
-                        .as_ref()
-                        .is_some_and(|v| !preferences.supports(&model, v))
-                {
-                    emit(
-                        json!({"kind":"failed","id":id,"error":"Enable the lab and choose a supported reasoning setting."}),
-                    );
-                    return;
-                }
-                if let Some(old) = job.take() {
-                    old.abort()
-                }
-                *pending = None;
-                *trial_id = Some(id);
-                let snapshot = lab.clone();
-                *job = Some(runtime.spawn(async move {
-                    let result =
-                        lab::experiment(snapshot, &client, &model, think.as_ref(), |name| {
-                            reply(json!({"kind":"phase","id":id,"message":name}))
-                        })
-                        .await;
-                    let _ = proxy.send_event(EventData::Evaluated(id, Box::new(result)));
-                }));
-            }
+            Request::Lab { event } => self.update_lab(
+                |s| {
+                    s.record(event);
+                    false
+                },
+                emit,
+            ),
             Request::Rewrite(input) => {
                 let id = input.id;
                 if input
@@ -504,15 +518,23 @@ impl Backend {
                     );
                     return;
                 }
-                *trial_id = None;
+                *active = Some(id);
                 if let Some(old) = job.take() {
-                    old.abort()
+                    old.abort();
                 }
                 let rule = lab
-                    .current(&lab::group(&input.model, input.think.as_ref()))
-                    .to_owned();
+                    .as_ref()
+                    .map(|s| s.guidance(&input.model, input.think.as_ref()))
+                    .unwrap_or_default();
                 *job = Some(runtime.spawn(async move {
                     let result = input.run(&client, &rule, &reply).await;
+                    if input.edit.is_none()
+                        && let Ok(o) = &result
+                        && let Some(batch) =
+                            lab::Batch::observe(&input.source, input.locks.len(), o)
+                    {
+                        let _ = proxy.send_event(EventData::Observed(id, batch));
+                    }
                     reply(match result {
                         Ok(result) => json!({"kind":"done","id":id,"result":result}),
                         Err(error) => json!({"kind":"failed","id":id,"error":error}),
@@ -520,7 +542,7 @@ impl Backend {
                 }));
             }
             Request::Cancel => {
-                *trial_id = None;
+                *active = None;
                 if let Some(old) = job.take() {
                     old.abort();
                 }
@@ -557,16 +579,15 @@ mod ipc_tests {
         let mut bad = raw;
         bad["mode"] = json!("unsupported");
         assert!(serde_json::from_value::<Request>(bad).is_err());
-        for cmd in [
-            json!({"enable":true}),
-            json!({"record":{"model":"glm","event":"reverted"}}),
-            json!({"rollback":{"model":"glm","think":true}}),
-            json!("adopt"),
-            json!("reset"),
+        assert!(
+            serde_json::from_value::<Request>(json!({"action":"lab","event":"reverted"})).is_ok()
+        );
+        for action in [
+            json!({"action":"lab","command":"adopt"}),
+            json!({"action":"trial","model":"x","id":1}),
+            json!({"action":"lab","event":"arbitrary text"}),
         ] {
-            assert!(
-                serde_json::from_value::<Request>(json!({"action":"lab","command":cmd})).is_ok()
-            );
+            assert!(serde_json::from_value::<Request>(action).is_err());
         }
     }
 }
