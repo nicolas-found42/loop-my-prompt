@@ -376,8 +376,9 @@ footer {
 }
 .intelligence {
   position: relative;
-  padding: 0 13px;
-  height: 48px;
+  padding: 8px 13px;
+  min-height: 48px;
+  line-height: 1.2;
   border-radius: 12px;
   gap: 10px;
   color: var(--ink);
@@ -388,7 +389,7 @@ footer {
 .intelligence i:first-child svg {
   stroke-width: 2.5;
 }
-.intelligence label {
+.modeLabel {
   display: block;
   font-size: 11px;
   color: var(--sub);
@@ -668,13 +669,13 @@ li::marker {
 }
 dialog {
   position: fixed;
-  inset: 60px 21px auto auto;
+  inset: 64px 20px auto auto;
   padding: 9px;
   border: 1px solid var(--edge);
   border-radius: 16px;
   box-shadow:
-    0 12px 44px #15203a21,
-    0 2px 4px #1c20300d;
+    0 6px 18px #0d090524,
+    0 2px 4px #0c060412;
   background: var(--paper);
   color: var(--ink);
   width: 310px;
@@ -950,12 +951,6 @@ input {
     color: #ffc279;
   }
 }
-dialog {
-  inset: 64px 20px auto auto;
-  box-shadow:
-    0 12px 42px #0d09052b,
-    0 2px 4px #0c060412;
-}
 dialog[open] {
   animation: rise 0.18s ease-out;
 }
@@ -967,7 +962,7 @@ dialog[open] {
 }
 #sheet {
   inset: 0;
-  box-shadow: 0 22px 110px #0004;
+  box-shadow: 0 8px 20px #0002;
   border-radius: 20px;
 }
 #sheet::backdrop {
@@ -1111,7 +1106,7 @@ dialog[open] {
   }
   .intelligence {
     gap: 6px;
-    padding: 0 8px;
+    padding: 8px;
   }
   #run {
     padding: 0 11px;

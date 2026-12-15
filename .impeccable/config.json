@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "ui/index.html"
+        ],
+        "createdAt": "2026-12-15T00:24:41.933Z",
+        "reason": "Codex verified: src/main.rs injects ui/style.css at build time. The standalone template reports 16px for all roles, but rendered body, h1 and h2 are 14/15/22px at 820px and 14/17/24.5px at 1080px."
+      }
+    ]
+  }
+}

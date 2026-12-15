@@ -52,13 +52,14 @@
     </div>
     <div class="editorMeta"><span id="count">0 words</span><span id="lockHint" hidden>Select text to lock it</span></div>
     <footer>
-      <div class="intelligence"><i data-icon="signal"></i><div><label for="mode">Intelligence</label>
-       <strong id="modeName" aria-hidden="true">Thorough</strong>
+      <label class="intelligence" for="mode"><i data-icon="signal"></i>
+       <span><span class="modeLabel">Intelligence</span>
+       <strong id="modeName" aria-hidden="true">Thorough</strong></span>
        <select id="mode" aria-label="Intelligence">
          <option value="off">Model only</option><option value="fast">Fast</option>
          <option value="thorough" selected>Thorough</option><option value="deep">Deep</option>
          <option value="maximum">Maximum</option>
-       </select></div><i data-icon="down"></i></div>
+       </select><i data-icon="down"></i></label>
       <button id="run" class="primary" title="Rewrite prompt (⌘ Return)" aria-keyshortcuts="Meta+Enter">
         <i data-icon="loop"></i><span id="runLabel">Rewrite prompt</span><kbd>⌘ ↵</kbd>
       </button>
