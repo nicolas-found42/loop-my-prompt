@@ -147,6 +147,9 @@ fn html() -> String {
         .replace("/*SCRIPT*/", include_str!("../ui/app.js"))
 }
 
+#[cfg(feature = "smoke")]
+const LONG_MODEL: &str = "opencode-go::deepseek-v4.1-flash";
+
 fn main() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -156,6 +159,8 @@ fn main() {
     let client = cloud::client();
     let event_loop = EventLoopBuilder::<EventData>::with_user_event().build();
     let smoke = cfg!(feature = "smoke") && std::env::var("LOOP_SMOKE").as_deref() == Ok("1");
+    #[cfg(feature = "smoke")]
+    let long = smoke && std::env::var("LOOP_SMOKE_LONG").as_deref() == Ok("1");
     let window = WindowBuilder::new()
         .with_title("Loop My Prompt")
         .with_inner_size(LogicalSize::new(1080., 704.))
@@ -208,6 +213,15 @@ fn main() {
     #[cfg(feature = "smoke")]
     const SUBMIT: &str = "document.querySelector('[data-example]').click();
         document.querySelector('#run').click()";
+    #[cfg(feature = "smoke")]
+    const LONG_SUBMIT: &str = r#"(() => {
+        const editor = document.querySelector('#source');
+        const request = "Write a short Rust test plan for the parser regression TRACK-7249. Use the preceding diagnostic records only as background.";
+        const record = "Synthetic parser trace records show consistent results for valid inputs. ";
+        const count = 16468 - request.split(" ").length;
+        editor.value = record.repeat(Math.ceil(count / 10)).split(" ").slice(0, count).join(" ") + "\n\n" + request;
+        editor.dispatchEvent(new Event("input"));
+        document.querySelector('#run').click(); })()"#;
     event_loop.run(move |event, _, flow| {
         *flow = ControlFlow::Wait;
         let _keep_alive = &menu;
@@ -233,10 +247,23 @@ fn main() {
                         msg["options"] = json!(options);
                         let saved = backend.preferences.activate(&model, options);
                         msg["saved"] = if smoke { Value::Null } else { json!(saved) };
+                        #[cfg(feature = "smoke")]
+                        if long {
+                            assert_eq!(model, LONG_MODEL);
+                            assert!(
+                                msg["options"]["values"]
+                                    .as_array()
+                                    .unwrap()
+                                    .iter()
+                                    .any(|level| level == "low")
+                            );
+                            msg["saved"] = json!("low");
+                        }
                         emit(msg);
                         #[cfg(feature = "smoke")]
                         if smoke {
-                            view.evaluate_script(SUBMIT).unwrap();
+                            view.evaluate_script(if long { LONG_SUBMIT } else { SUBMIT })
+                                .unwrap();
                         }
                     }
                     Err(error) => {
@@ -264,15 +291,35 @@ fn main() {
                 if smoke && value["kind"] == "models" {
                     assert!(value["names"].as_array().is_some_and(|n| !n.is_empty()));
                     let mut value = value;
-                    value["saved"] = json!("glm-5.3-flash");
+                    if !long {
+                        value["saved"] = json!("glm-5.3-flash");
+                    } else {
+                        assert!(
+                            value["names"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .any(|m| m == LONG_MODEL)
+                        );
+                    }
                     emit(value);
                     return;
                 }
                 #[cfg(feature = "smoke")]
                 if smoke && (value["kind"] == "done" || value["kind"] == "failed") {
                     assert_eq!(value["kind"], "done");
-                    assert!(value["result"]["usage"]["questions"].as_u64().unwrap() > 10);
-                    assert!(value["result"]["candidates"][0]["report"]["error"].is_null());
+                    if long {
+                        assert_eq!(value["result"]["usage"]["questions"], 0);
+                        assert!(
+                            value["result"]["candidates"][0]["prompt"]
+                                .as_str()
+                                .unwrap()
+                                .contains("TRACK-7249")
+                        );
+                    } else {
+                        assert!(value["result"]["usage"]["questions"].as_u64().unwrap() > 10);
+                        assert!(value["result"]["candidates"][0]["report"]["error"].is_null());
+                    }
                     emit(value);
                     view.evaluate_script_with_callback(CHECK, |ok| {
                         println!("Native rewrite and explanation check: {ok}");
@@ -284,6 +331,18 @@ fn main() {
                 emit(value)
             }
             Event::UserEvent(EventData::Request(command)) => {
+                #[cfg(feature = "smoke")]
+                if long && let Request::Rewrite(input) = &command {
+                    println!(
+                        "Native rewrite request, {} words, {} bytes",
+                        input.source.split_whitespace().count(),
+                        input.source.len()
+                    );
+                    assert_eq!(input.source.split_whitespace().count(), 16468);
+                    assert!(input.source.len() > 64000);
+                    assert_eq!(input.mode, review::Mode::Maximum);
+                    assert_eq!(input.think, Some(Think::Level("low".into())));
+                }
                 backend.handle(command, &window, emit);
             }
             _ => {}
@@ -342,15 +401,21 @@ impl Backend {
                     provider
                 } else {
                     let mode = if smoke {
-                        review::Mode::Thorough
+                        #[cfg(feature = "smoke")]
+                        if std::env::var("LOOP_SMOKE_LONG").as_deref() == Ok("1") {
+                            saved = Some(LONG_MODEL.into());
+                        }
+                        if saved.is_some() {
+                            review::Mode::Maximum
+                        } else {
+                            review::Mode::Thorough
+                        }
                     } else {
+                        saved = settings().and_then(|p| fs::read_to_string(p).ok());
                         saved_mode()
                     };
                     emit(json!({"kind":"intensity","mode":mode}));
                     emit(json!({"kind":"lab","state":lab}));
-                    if !smoke {
-                        saved = settings().and_then(|p| fs::read_to_string(p).ok());
-                    }
                     let provider = saved
                         .as_deref()
                         .and_then(|m| Model::parse(m).ok())

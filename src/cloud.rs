@@ -1,5 +1,6 @@
 use crate::reasoning::{Options, Think};
 use reqwest::{Client, Response, StatusCode};
+mod controls;
 pub mod provider;
 mod stream;
 use provider::{Api, Model, Provider};
@@ -22,7 +23,7 @@ pub fn client() -> Client {
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_secs(240))
+        .read_timeout(Duration::from_secs(240))
         .build()
         .expect("HTTPS client")
 }
@@ -101,7 +102,10 @@ async fn send(provider: &Provider, request: reqwest::RequestBuilder) -> Result<R
         StatusCode::NOT_FOUND => {
             Err("This model is unavailable. Refresh the model list and select another.")
         }
-        StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE => {
+        StatusCode::PAYLOAD_TOO_LARGE => Err(
+            "The provider rejected the request size. Try a larger-context model or a shorter prompt.",
+        ),
+        StatusCode::BAD_REQUEST => {
             Err("The provider rejected this request. Try a shorter prompt or a different model.")
         }
         s if s.is_server_error() => {
@@ -119,7 +123,7 @@ fn network_error(e: reqwest::Error) -> &'static str {
     }
 }
 
-pub async fn models(client: &Client, provider: &Provider) -> Result<Vec<String>> {
+async fn catalog(client: &Client, provider: &Provider) -> Result<serde_json::Value> {
     let response = send(
         provider,
         client
@@ -127,16 +131,18 @@ pub async fn models(client: &Client, provider: &Provider) -> Result<Vec<String>>
             .timeout(Duration::from_secs(20)),
     )
     .await?;
-    provider.catalog(&response.json().await.map_err(|_| INVALID)?)
+    response.json().await.map_err(|_| INVALID)
+}
+
+pub async fn models(client: &Client, provider: &Provider) -> Result<Vec<String>> {
+    provider.catalog(&catalog(client, provider).await?)
 }
 
 pub async fn reasoning(client: &Client, model: &str) -> Result<Options> {
     let selected = Model::parse(model)?;
     if selected.api != Api::Ollama {
-        return Ok(Options {
-            note: Some("This provider uses the model’s default reasoning settings."),
-            ..Options::default()
-        });
+        let response = catalog(client, selected.provider).await?;
+        return selected.options(&response);
     }
     let response = send(
         selected.provider,

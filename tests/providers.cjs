@@ -60,6 +60,10 @@ const read = (name) => fs.readFileSync(__dirname + "/../ui/" + name, "utf8");
     assert.equal(old.model, saved);
     assert.equal(await page.textContent("#modelName"), "glm-5.3-flash");
     await click("model");
+    const background = await last();
+    assert.equal(background.provider, "zai");
+    await catalog(background, [saved, "zai::glm-5.4"]);
+    assert.match(await page.textContent("#models"), /glm-5\.4/);
     const missing = await browse("minimax");
     await reply({
       ...missing,
@@ -72,10 +76,10 @@ const read = (name) => fs.readFileSync(__dirname + "/../ui/" + name, "utf8");
     await click("model");
     const late = await browse("meta-muse");
     const go = await browse("opencode-go");
-    const model = "opencode-go::glm-5.3-flash";
+    const model = "opencode-go::deepseek-v4.1-flash";
     await catalog(go, [
       model,
-      "opencode-go::deepseek-v4.1-flash",
+      "opencode-go::glm-5.3-flash",
       "opencode-go::kimi-k3",
     ]);
     await catalog(late, ["meta-muse::muse-spark-1.3"]);
@@ -85,27 +89,56 @@ const read = (name) => fs.readFileSync(__dirname + "/../ui/" + name, "utf8");
         animations: "disabled",
         path: process.env.CAPTURES + "/providers.png",
       });
-    await page.fill("#search", "glm");
+    await page.fill("#search", "deepseek");
     await page.keyboard.press("Enter");
     const selected = await last();
     assert.equal(selected.model, model);
-    await reply({ ...selected, kind: "reasoning", options: { values: [] } });
+    await reply({
+      ...selected,
+      kind: "reasoning",
+      options: { values: ["low", "high"] },
+      saved: "high",
+    });
     await reply({
       ...old,
       kind: "reasoning",
       options: { values: [true] },
       saved: true,
     });
+    assert.equal(await page.textContent("#level"), "High");
+    await click("reasoning");
+    await click("refreshReasoning");
+    const refresh = await last();
+    assert.equal(refresh.action, "reasoning");
+    assert.equal(refresh.model, model);
+    assert(refresh.revision > selected.revision);
+    await reply({
+      ...refresh,
+      kind: "reasoning",
+      options: { values: ["low", "high", "max"] },
+      saved: "high",
+    });
+    assert.equal(await page.locator("#levels button").count(), 4);
+    if (process.env.CAPTURES)
+      await page.screenshot({
+        animations: "disabled",
+        path: process.env.CAPTURES + "/live-reasoning.png",
+      });
+    await page.getByRole("button", { name: "Max", exact: true }).click();
+    assert.deepEqual(await last(), { action: "remember", model, think: "max" });
     await page.selectOption("#mode", "off");
     assert.match(await page.textContent("#privacy"), /Only OpenCode Go/);
     await click("privacy");
     assert.match(await page.textContent("#content"), /OpenCode Go receives/);
     await page.keyboard.press("Escape");
-    await page.fill("#source", "Rewrite this.");
+    const source = "diagnostics ".repeat(16466) + "Rewrite this.";
+    await page.fill("#source", source);
+    assert.equal(await page.textContent("#count"), "16468 words");
     await click("run");
     const req = await last();
     assert.equal(req.model, model);
-    assert.equal(req.think, undefined);
+    assert.equal(req.think, "max");
+    assert.equal(req.source, source);
     await reply({
       kind: "done",
       id: req.id,
@@ -113,21 +146,28 @@ const read = (name) => fs.readFileSync(__dirname + "/../ui/" + name, "utf8");
     });
     assert.equal(
       await page.textContent("#credit"),
-      "OpenCode Go · glm-5.3-flash",
+      "OpenCode Go · deepseek-v4.1-flash · Max",
     );
     await click("model");
-    await catalog(await browse("ollama-cloud"), ["glm-5.3-flash"]);
+    const current = await last();
+    const ollama = await browse("ollama-cloud");
+    await page.selectOption("#provider", "opencode-go");
+    assert.match(await page.textContent("#models"), /deepseek/);
+    await catalog(current, [model]);
+    await page.selectOption("#provider", "ollama-cloud");
+    assert.equal(await page.locator("#models button").count(), 0);
+    await catalog(ollama, ["glm-5.3-flash"]);
     await page.click("#models button");
     assert.equal((await last()).model, "glm-5.3-flash");
     assert.equal(await page.textContent("#connection"), "Ollama Cloud");
     await click("history");
     assert.match(
       await page.textContent("#entries"),
-      /OpenCode Go · glm-5.3-flash/,
+      /OpenCode Go · deepseek-v4.1-flash · Max/,
     );
     assert.deepEqual(errors, []);
     console.log(
-      "Passed provider restore, missing key, late catalogs, model collisions, disclosure, rewrite and history.",
+      "Passed provider restore, missing key, late catalogs, live reasoning refresh, disclosure, 16,468-word rewrite submission and history.",
     );
   } finally {
     await browser.close();

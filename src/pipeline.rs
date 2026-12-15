@@ -212,14 +212,17 @@ impl Input {
         if self.source.trim().is_empty() {
             return Err("Enter a prompt first.");
         }
-        if self.source.len() > 64000
-            || self.locks.len() > 32
-            || self
-                .locks
-                .iter()
-                .any(|v| v.trim().is_empty() || !self.source.contains(v))
+        if self.locks.len() > 32 {
+            return Err("Lock up to 32 passages at a time.");
+        }
+        if self
+            .locks
+            .iter()
+            .any(|v| v.trim().is_empty() || !self.source.contains(v))
         {
-            return Err("Check the input length (64 KB) and locked passages.");
+            return Err(
+                "A locked passage is empty or missing from the original prompt. Check your locks.",
+            );
         }
         let mut guidance = rule.to_owned();
         if contract::needs_raw_json(&self.source) {
@@ -432,6 +435,56 @@ mod tests {
     fn task() -> Input {
         Input{model:"glm-5.3-flash".into(),source:"Write a friendly welcome message for new staff in at most 70 words. Mention the Friday lunch.".into(),..Default::default()}
     }
+    #[tokio::test]
+    async fn long_sources_survive_maximum_review_and_lock_validation() {
+        let mut i = task();
+        i.mode = Mode::Maximum;
+        i.source = format!("{}Retain END-MARKER.", "résumé ".repeat(16_466));
+        assert_eq!(i.source.split_whitespace().count(), 16_468);
+        assert!(i.source.len() > 64_000);
+        i.locks = vec!["END-MARKER".into()];
+        let draft = Draft {
+            prompt: "Retain END-MARKER.".into(),
+            ..Draft::default()
+        };
+        i.edit = Some(Edit {
+            hash: contract::digest(&i.source, &draft),
+            draft,
+            op: Op::Recheck,
+            span: None,
+            text: None,
+        });
+        let client = cloud::client();
+        let result = i.run(&client, "", |_| {}).await.unwrap();
+        assert!(
+            result
+                .requirements
+                .last()
+                .unwrap()
+                .text
+                .ends_with("END-MARKER.")
+        );
+        assert_eq!(result.candidates[0].report.blocking(), 0);
+        assert!(result.candidates[0].report.error.is_some());
+        assert_eq!(result.usage.requests, 0);
+        i.locks = vec!["not in source".into()];
+        assert!(
+            i.run(&client, "", |_| {})
+                .await
+                .err()
+                .unwrap()
+                .contains("locked passage")
+        );
+        i.locks = vec!["END-MARKER".into(); 33];
+        assert!(
+            i.run(&client, "", |_| {})
+                .await
+                .err()
+                .unwrap()
+                .contains("32 passages")
+        );
+    }
+
     #[tokio::test]
     async fn reject_stale_patch_without_cloud() {
         let mut i = task();

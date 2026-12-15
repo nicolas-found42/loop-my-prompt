@@ -684,11 +684,10 @@ dialog {
 }
 #reasoningPanel {
   right: 123px;
-  width: 245px;
+  width: 296px;
 }
 #reasoningPanel .pophead {
-  height: 27px;
-  padding: 3px 12px 0;
+  padding-left: 12px;
 }
 #reasoningModel {
   padding: 0 12px 10px;

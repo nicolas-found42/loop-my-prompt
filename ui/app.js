@@ -342,7 +342,7 @@ let revision = 0,
   options = { values: [] },
   override = null;
 function levelName(v) {
-  if (v === false) return "Off";
+  if (v === false || v === "none") return "Off";
   if (v === true) return "On";
   if (v == null) return "Default";
   if (v === "xhigh") return "Extra high";
@@ -364,7 +364,13 @@ function reasoningMenu() {
   const label = loadingReasoning ? "Loading…" : levelName(value);
   $("level").textContent = label;
   $("reasoning").title = "Reasoning for " + modelLabel(model) + " · " + label;
-  $("reasoningModel").textContent = modelLabel(model);
+  $("reasoningModel").title = $("reasoningModel").textContent =
+    modelLabel(model);
+  $("refreshReasoning").disabled = loadingReasoning || !model;
+  if (loadingReasoning) {
+    list.append(item("p", "Checking reasoning options…"));
+    return;
+  }
   const levels = [...options.values];
   if (levels.length && options.default == null) levels.unshift(null);
   for (const level of levels) {
@@ -400,6 +406,7 @@ function reasoningMenu() {
     list.append(retry);
   }
 }
+$("refreshReasoning").onclick = requestReasoning;
 $("reasoning").onclick = () => {
   showPanel("reasoningPanel", "reasoning");
   $("levels").querySelector(".active")?.focus();
@@ -443,8 +450,11 @@ function modelList() {
   $("refresh").disabled = !!loading;
   const q = $("search").value.toLowerCase().trim();
   const list = $("models");
+  const focusedModel = list.contains(document.activeElement)
+    ? document.activeElement.dataset.model
+    : null;
   list.replaceChildren();
-  if (loading) {
+  if (loading && !names.length) {
     list.append(item("p", "Refreshing models…"));
     return;
   }
@@ -453,6 +463,7 @@ function modelList() {
   if (!visible.length && !error) list.append(item("p", "No matching models."));
   for (const name of visible) {
     const b = item("button", modelName(name));
+    b.dataset.model = name;
     b.setAttribute("aria-pressed", String(name === model));
     if (name === model) {
       b.className = "active";
@@ -467,6 +478,7 @@ function modelList() {
       $("picker").close();
     };
     list.append(b);
+    if (name === focusedModel) b.focus({ preventScroll: true });
   }
 }
 $("provider").onchange = () => {
@@ -476,7 +488,7 @@ $("provider").onchange = () => {
 $("model").onclick = () => {
   $("provider").value = activeProvider;
   $("search").value = "";
-  modelList();
+  refresh(activeProvider, true);
   showPanel("picker", "model");
   $("search").focus();
   $("models").querySelector(".active")?.scrollIntoView({ block: "nearest" });
@@ -495,12 +507,13 @@ $("picker").onkeydown = (e) => {
     buttons[0]?.click();
   }
 };
-function refresh(provider) {
+function refresh(provider, background = false) {
   const key = provider || activeProvider;
-  if (catalogs.get(key)?.loading) return;
+  if (catalogs.get(key)?.loading) return modelList();
   const revision = ++catalogRevision;
-  catalogs.set(key, { loading: true, revision });
-  if (key === activeProvider) showSelection();
+  const names = background ? catalogs.get(key)?.names : undefined;
+  catalogs.set(key, { loading: true, revision, names, background });
+  if (key === activeProvider && !background) showSelection();
   modelList();
   send("models", { provider, revision });
 }
@@ -656,10 +669,13 @@ window.receive = (msg) => {
         catalogs.get(provider)?.revision !== msg.revision
       )
         return;
+      const previous = catalogs.get(provider);
       catalogs.set(provider, { names: msg.names, error: msg.error });
       if (provider === activeProvider) {
         if (msg.saved) savedModel = msg.saved;
-        if (msg.names && !busy()) {
+        // Browsing the catalog must not interrupt a user selecting a level.
+        const unchanged = previous?.background && msg.names?.includes(model);
+        if (msg.names && !busy() && !unchanged) {
           const preferred = model || savedModel;
           if (provider === "ollama-cloud") {
             model = [

@@ -119,7 +119,7 @@ impl Provider {
     // Keep bare Ollama names compatible with model.txt, reasoning.json and Lab.
     // Other IDs carry their provider throughout history, review and Lab.
     // Never take request URLs or credentials from a provider response.
-    fn model_id(&self, entry: &Value) -> Option<String> {
+    pub(super) fn model_id(&self, entry: &Value) -> Option<String> {
         if self.id == OLLAMA {
             let name = entry["name"].as_str()?;
             return valid_name(name).then(|| name.to_owned());
@@ -194,10 +194,13 @@ impl<'a> Model<'a> {
         let mut body = json!({"model":model,"stream":true,"messages":[
             {"role":"system","content":system},{"role":"user","content":data}
         ]});
-        if self.api == Api::Ollama
-            && let Some(value) = think
-        {
-            body["think"] = json!(value);
+        match (self.api, think) {
+            (_, None) => {}
+            (Api::Ollama, Some(value)) => body["think"] = json!(value),
+            (Api::Chat, Some(Think::Level(level))) => body["reasoning_effort"] = json!(level),
+            (Api::Chat, Some(Think::Toggle(enabled))) => {
+                body["thinking"] = json!({"type": if *enabled { "enabled" } else { "disabled" }});
+            }
         }
         if self.provider.id == "groq" && model.starts_with("qwen/") {
             body["reasoning_format"] = json!("hidden");

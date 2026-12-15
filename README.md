@@ -8,7 +8,7 @@ Version 2.1 separates the editable source on the left from the charcoal rewrite 
 
 ## Getting started
 
-Launch **Loop My Prompt** from Applications. Choose a provider and model from the cloud menu, type or paste your prompt, and press **⌘ Return**. Try a built-in writing, coding or research example to see the flow. On first launch the app looks for `glm-5.3-flash` on Ollama Cloud. On later launches it loads the last provider and model you selected. Browsing a provider fetches its model list. Click a model to switch. The status bar shows which provider will receive the next rewrite.
+Launch **Loop My Prompt** from Applications. Choose a provider and model from the cloud menu, type or paste your prompt, and press **⌘ Return**. Try a built-in writing, coding or research example to see the flow. On first launch the app looks for `glm-5.3-flash` on Ollama Cloud. On later launches it loads the last provider and model you selected. Opening the cloud menu refreshes the current provider’s model list in the background. Browsing another provider fetches its list immediately. Click a model to switch. The status bar shows which provider will receive the next rewrite.
 
 - **Copy** copies the rewrite without its outer fence or explanation. If a model responds with a question or unrecognized format, check the full **Model response** before copying it.
 - **Use as input** puts a rewrite in the editor. **⌘ N** starts a fresh draft.
@@ -18,9 +18,11 @@ Launch **Loop My Prompt** from Applications. Choose a provider and model from th
 
 ## Reasoning
 
-Open **Reasoning** beside the model picker. Other providers use their model defaults. For Ollama Cloud, the app requests the selected model’s settings on selection and on model refresh. It lists the exact [thinking controls](https://docs.ollama.com/capabilities/thinking) available to that model, including combinations of booleans and named levels. Extra high sends `xhigh`. Choosing the row marked **Default** removes your override and lets Ollama choose the default. Selecting another row saves that choice for this model. History shows the setting used when the rewrite started.
+Open **Reasoning** beside the model picker. The app checks the selected provider when you choose a model or refresh the model list. Use the refresh button in **Reasoning** to check again without switching models. Choosing **Default** or a row marked **Default** removes your override. Other choices are saved per provider and model, then validated against the latest settings before reuse. The same choice applies to rewrites, repairs and Lab. History shows the setting used when the rewrite started.
 
-When Ollama supplies no settings, the picker explains that the model controls reasoning. Ergo has a fallback for its verified On and Off behavior while its cloud metadata only lists the thinking capability. Explicit Ollama settings take priority. An unavailable lookup offers a retry and lets you rewrite with the model default. The app displays only the answer, without the reasoning trace.
+Ollama reports [thinking controls](https://docs.ollama.com/capabilities/thinking) through its model details. [OpenCode Go and Zen](https://opencode.ai/docs/console/api/models) report reasoning capabilities in the catalog. For example, a model advertising `low`, `high` and `max` offers those three levels plus the provider default when the default is unspecified.
+
+Some catalogs only report names, aliases or a reasoning flag. For these, the app matches the live entry to the supported controls for [Z.ai](https://docs.z.ai/api-reference/llm/chat-completion), [Mistral](https://docs.mistral.ai/inference/conversations/reasoning), [MiniMax](https://platform.minimax.io/docs/api-reference/text-openai-api), [Groq](https://console.groq.com/docs/reasoning) and [Meta](https://dev.meta.ai/docs/reasoning). Explicit provider settings take priority. Models without known controls use their defaults. If a lookup fails you can retry or rewrite without an override.
 
 ## Intelligence and review
 
@@ -42,7 +44,7 @@ Question counts depend on prompt and draft length. Jev answers groups of questio
 4. Preview a removal or ask the selected model for one replacement where available. A fresh whole-draft review checks for regressions before approval. Protected text, incomplete checks and single-attempt tasks may need a manual edit. **Edit manually** shows the proposed text and any remaining warnings before you choose **Apply edit**. **Undo** returns to the prior version.
 5. In Deep or Maximum, use **Drafts** to compare and select alternatives. Eligible pairs are assessed anonymously in both orders. An order-dependent or unclear result does not win a comparison. The app keeps your starting draft selected until you choose another.
 
-Source input is limited to 64,000 UTF-8 bytes and 32 locks. A Jev review state over 21,000 serialized bytes is skipped. Question sets are bounded by count and byte size. The app keeps local checks available and reports missing coverage. Long passages, complex schemas, quoted instructions and multilingual text can lead to missed or unnecessary flags. See [verification notes](docs/verification.md) and [research and primary sources](docs/research/jev.md).
+The app sends your entire prompt without a local byte cap. The selected provider’s context and request limits still apply. You can lock up to 32 passages. If the serialized Jev review state exceeds 21,000 bytes, the app keeps the rewrite and reports the incomplete review. For sources beyond that window even Deep and Maximum return a single draft with local checks. Question sets are bounded by count and byte size. The app keeps local checks available and reports missing coverage. Long passages, complex schemas, quoted instructions and multilingual text can lead to missed or unnecessary flags. See [verification notes](docs/verification.md) and [research and primary sources](docs/research/jev.md).
 
 ## Lab
 
@@ -95,7 +97,7 @@ node tests/review.cjs
 node tests/screens.cjs
 ```
 
-The optional tests below use active accounts and consume usage. The native smoke test uses a hidden macOS window and checks a live rewrite, explanation and Jev review. The evaluation tests use only fixed synthetic examples. Live model responses vary.
+The optional tests below use active accounts and consume usage. The native smoke test uses a hidden macOS window and checks a live rewrite, explanation and Jev review. Set `LOOP_SMOKE_LONG=1` with `LOOP_SMOKE=1` to test a 16,468-word synthetic input on OpenCode Go with DeepSeek V4.1 Flash, Low reasoning and Maximum review. The evaluation tests use only fixed synthetic examples. Live model responses vary.
 
 ```sh
 cargo test --locked --release live_rewrite -- --ignored --nocapture
